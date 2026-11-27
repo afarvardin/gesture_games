@@ -31,10 +31,17 @@ that lose their wings to a stomp, flagpoles, axes, and lava that ignores your
 mushroom.
 
 From World 5, some ? blocks hold other mushrooms: a **heart** (an extra life), a
-**spring** (higher jumps for 15 s), a **gold** one (8 s of smashing through enemies
-untouched; it does nothing against firebars, lava or the boss), and a **rot**
+**spring** (higher jumps for 20 s), a **gold** one (20 s of smashing through enemies
+untouched; it does nothing against firebars, lava or the boss), a **fire** one
+(20 s of three-fireball volleys that burn even buzzy beetles; a boss still takes
+each volley as a single hit), and a **rot**
 mushroom, which is poison. It creeps out slowly, so you can jump it or burn it. Running
-powers show as a tint on the hero and a countdown under the score. World 8 adds
+powers show as a tint on the hero and a countdown under the score.
+
+Rewards are animated: points float up from wherever you earned them, coins spin
+out of ? blocks and sparkle, bricks shatter into chunks, mushrooms and gems go off
+in a burst of their own colours, the counters in the HUD swell when they go up,
+and clearing a level sets off fireworks and confetti behind a bouncing banner. World 8 adds
 **skeletons**: a stomp knocks one into a heap of bones that rattles and gets back
 up, so fire is the way to finish one. The last castle ends with the **Magma King**.
 

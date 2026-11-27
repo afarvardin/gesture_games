@@ -567,10 +567,10 @@ counts = {}
 for w in range(1, len(LV.WORLDS) + 1):
     for l in (1, 2, 3, 4):
         rows = "".join(LV.load(w, l)["rows"])
-        for ch in (LV.QLIFE, LV.QSPRING, LV.QGOLD, LV.QROT):
+        for ch in (LV.QLIFE, LV.QSPRING, LV.QGOLD, LV.QROT, LV.QFIRE):
             if ch in rows:
                 counts.setdefault(LV.QBLOCKS[ch], []).append((w, l))
-for kind in ("life", "spring", "gold", "rot"):
+for kind in ("life", "spring", "gold", "rot", "fire"):
     where = counts.get(kind, [])
     check(f"{kind} mushrooms are in the game", len(where) >= 2, str(where))
     check(f"{kind} mushrooms only appear from World 5 on",
@@ -629,6 +629,34 @@ qc = next(((c, r) for r, row in enumerate(g.level.rows)
 check("5-1 has a heart block", qc is not None)
 if qc:
     check("it gives up a heart mushroom", g.level.hit_block(qc[0], qc[1], False) == "life")
+
+g = touch("fire", now)
+check("a fire mushroom sets a blaze for a while", g.hero.fire_until - now == P.FIRE_TIME)
+g.state = "play"
+g.fireballs = []
+g.throw(now + 1)
+check("blazing, one throw is a volley of three",
+      len(g.fireballs) == 3 and all(f.blaze for f in g.fireballs)
+      and len({f.volley for f in g.fireballs}) == 1, str(len(g.fireballs)))
+for _ in range(10):
+    g.throw(now + 1)
+check("and the fireball cap scales with the volley",
+      len(g.fireballs) == 3 * P.MAX_FIREBALLS, str(len(g.fireballs)))
+bz = P.Enemy(g.hero.x + 8 * P.TILE, g.hero.y, "buzzy", now)
+g.enemies = [bz]
+g.fireballs = [P.Fireball(bz.x + 8, bz.y - 12, 0.0, now, blaze=True, volley=1)]
+g.collide_entities(now + 1)
+check("blazing fire burns a buzzy beetle", bz.dying > 0)
+bz = P.Enemy(g.hero.x + 8 * P.TILE, g.hero.y, "buzzy", now)
+g.enemies = [bz]
+g.fireballs = [P.Fireball(bz.x + 8, bz.y - 12, 0.0, now)]
+g.collide_entities(now + 1)
+check("plain fire still bounces off one", bz.dying == 0 and bz.alive)
+g.hero.fire_until = 0.0
+g.fireballs = []
+g.throw(now + 1)
+check("when the blaze ends, throws are single again",
+      len(g.fireballs) == 1 and not g.fireballs[0].blaze)
 
 LATE = [(w, l) for w in (5, 6, 7, 8) for l in (1, 2, 3, 4)]
 
@@ -716,6 +744,14 @@ def lone_boss(kind, now):
 
 
 now = 8300.0
+g, b = lone_boss("drake", now)
+hp = b.hp
+g.fireballs = [P.Fireball(b.x + 10, b.y - 20, 0.0, now, blaze=True, volley=1)
+               for _ in range(3)]
+g.collide_entities(now)
+check("a blazing volley hits a boss once, not three times", b.hp == hp - 1,
+      f"{hp} -> {b.hp}")
+
 g, b = lone_boss("warden", now)
 slams = 0
 for _ in range(int(6 * P.FPS)):

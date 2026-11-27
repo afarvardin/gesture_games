@@ -41,6 +41,7 @@ import collections
 import csv
 import math
 import os
+import random
 import sys
 import time
 
@@ -133,11 +134,15 @@ MUSHROOM_SPEED = 1.9
 # The other mushrooms (World 5 on). Rot is slow on purpose: it is a trap you are
 # meant to see coming out of the block and then jump or burn, not a coin flip.
 ITEM_SPEED = {"mushroom": MUSHROOM_SPEED, "life": 2.3, "spring": MUSHROOM_SPEED,
-              "gold": 2.1, "rot": 1.25}
+              "gold": 2.1, "rot": 1.25, "fire": MUSHROOM_SPEED}
 GOLD_BOUNCE = 7.0                 # px/frame; the gold one hops as it goes
-SPRING_TIME = 15.0                # s of higher jumps
+POWER_TIME = 20.0                 # s every timed mushroom lasts
+SPRING_TIME = POWER_TIME          # s of higher jumps
 SPRING_BOOST = 1.18               # jump speed multiplier: ~1.4x the height
-GOLD_TIME = 8.0                   # s of smashing through enemies untouched
+GOLD_TIME = POWER_TIME            # s of smashing through enemies untouched
+FIRE_TIME = POWER_TIME            # s of blazing fire: three-ball volleys that
+                                  # burn even buzzy beetles
+FIRE_SPREAD = (-4.5, -1.0, 2.0)   # starting vy of each ball in a blazing volley
 POWER_WARN = 2.0                  # s before a power runs out that it flickers
 
 # Cinder bats (World 5-8 castles). They give a tell -- a flutter in place -- and
@@ -307,6 +312,7 @@ C_COIN = (252, 206, 70)
 C_COIN_EDGE = (188, 138, 20)
 C_FIRE_A = (255, 156, 40)
 C_FIRE_B = (255, 232, 130)
+C_BLAZE_RIM = (230, 50, 30)
 C_FLAG = (240, 240, 240)
 C_FLAG_POLE = (72, 72, 84)
 C_LAVA_A = (232, 70, 20)
@@ -471,6 +477,16 @@ GOLD_MUSH_PIXELS = [                 # a shining gold cap: untouchable
     ".ZWZZzZ.",
     "ZWZZZzZZ",
     "zZZZZZZz",
+    ".SSSSSS.",
+    ".SKSSKS.",
+    ".SSSSSS.",
+    "..SSSS..",
+]
+FIRE_MUSH_PIXELS = [                 # a flame-orange cap with a hot core: blazing fire
+    "..OOOO..",
+    ".OMYYMO.",
+    "OMYWWYMO",
+    "OOMYYMOO",
     ".SSSSSS.",
     ".SKSSKS.",
     ".SSSSSS.",
@@ -903,11 +919,13 @@ QUAKE_SPEED = 4.2                 # px/frame a shockwave runs along the floor
 class Fireball:
     R = 7
 
-    def __init__(self, x, y, vx, born):
+    def __init__(self, x, y, vx, born, vy=2.0, blaze=False, volley=0):
         self.x, self.y = float(x), float(y)
-        self.vx, self.vy = vx, 2.0
+        self.vx, self.vy = vx, vy
         self.born = born
         self.alive = True
+        self.blaze = blaze            # thrown under a fire mushroom
+        self.volley = volley          # the balls of one throw share this
 
     def update(self, level, now):
         if now - self.born > FIREBALL_LIFE:
@@ -990,8 +1008,232 @@ class Ink:
                    for bx, by, r in self.blobs)
 
 
+# ==========================================
+# REWARD EFFECTS
+# ==========================================
+# Purely visual: nothing in here touches the simulation, so a reward animation can
+# never change how a level plays. Positions are world px like everything else
+# drawn under the camera; the level-clear fireworks are in screen px instead.
+FX_GRAVITY = 900.0                # px/s^2 for sparks, chunks and confetti
+POPUP_RISE = 52.0                 # px a score popup floats up over its life
+POPUP_LIFE = 0.95                 # s
+HUD_PULSE = 0.35                  # s a HUD counter swells after it goes up
+C_SPARK = (255, 250, 214)
+C_1UP = (120, 240, 120)
+# Two colours per mushroom: its cap, and a lighter glint.
+MUSH_FX = {
+    "mushroom": ((228, 60, 50), (255, 255, 255)),
+    "life": ((236, 84, 140), (255, 196, 220)),
+    "spring": ((40, 170, 190), (176, 242, 252)),
+    "gold": ((250, 196, 40), (255, 246, 196)),
+    "fire": ((250, 120, 40), (255, 230, 130)),
+    "rot": ((104, 112, 52), (206, 214, 80)),
+}
+FIREWORK_COLORS = [(255, 90, 90), (255, 206, 70), (110, 220, 255),
+                   (150, 255, 130), (255, 130, 230), (255, 255, 255)]
+
+
+class Spark:
+    """One particle. kind: dot, star (a cross-glint), chunk (a square that
+    tumbles), confetti (a flat strip that flutters as it falls)."""
+    __slots__ = ("x", "y", "vx", "vy", "born", "life", "color", "size", "grav",
+                 "kind", "screen", "drag")
+
+    def __init__(self, x, y, vx, vy, born, life, color, size, grav, kind, screen,
+                 drag=0.0):
+        self.x, self.y, self.vx, self.vy = x, y, vx, vy
+        self.born, self.life = born, life
+        self.color, self.size, self.grav = color, size, grav
+        self.kind, self.screen, self.drag = kind, screen, drag
+
+
+class Popup:
+    __slots__ = ("x", "y", "text", "born", "life", "color", "big")
+
+    def __init__(self, x, y, text, born, color, big):
+        self.x, self.y, self.text, self.born = x, y, text, born
+        self.life = POPUP_LIFE * (1.5 if big else 1.0)
+        self.color, self.big = color, big
+
+
+class Effects:
+    """Every reward animation in the game: score popups, bursts, rings, coins
+    springing out of blocks, HUD counters that pulse, and level-clear fireworks."""
+
+    def __init__(self):
+        self.rng = random.Random(7)   # its own and seeded: reproducible, and never
+                                      # touches anything the game rolls
+        self.hud_pulse = {}
+        self.clear()
+
+    def clear(self):
+        self.sparks, self.popups, self.rings, self.coins, self.shells = [], [], [], [], []
+
+    # ---- spawning ----
+    def pop(self, x, y, text, now, color=C_TEXT, big=False):
+        self.popups.append(Popup(x, y, text, now, color, big))
+
+    def burst(self, x, y, now, colors, n=14, speed=260.0, life=0.55, size=4.0,
+              grav=FX_GRAVITY * 0.35, kind="dot", screen=False, up=0.0):
+        rng = self.rng
+        for i in range(n):
+            a = 2 * math.pi * i / n + rng.uniform(-0.3, 0.3)
+            sp = speed * rng.uniform(0.5, 1.0)
+            self.sparks.append(Spark(
+                x, y, math.cos(a) * sp, math.sin(a) * sp - up, now,
+                life * rng.uniform(0.7, 1.15), rng.choice(colors),
+                size * rng.uniform(0.7, 1.2), grav, kind, screen))
+
+    def ring(self, x, y, now, color, radius=64.0, life=0.45, screen=False):
+        self.rings.append((x, y, now, life, color, radius, screen))
+
+    def coin(self, x, y, now):
+        """A coin knocked out of a ? block: it jumps, spins, and bursts at the top."""
+        self.coins.append([x, y, -560.0, now])
+
+    def debris(self, x, y, now, color, line):
+        """A broken brick: four chunks thrown up and out, tumbling as they fall."""
+        for dx, vx in ((-8, -170), (8, 170), (-6, -110), (6, 110)):
+            self.sparks.append(Spark(x + dx, y, vx, -self.rng.uniform(380, 520),
+                                     now, 0.9, self.rng.choice((color, line)),
+                                     9.0, FX_GRAVITY * 1.4, "chunk", False))
+
+    def pulse(self, now, *keys):
+        for k in keys:
+            self.hud_pulse[k] = now
+
+    def celebrate(self, now):
+        """Level clear: a run of fireworks over the screen, then confetti."""
+        rng = self.rng
+        for i in range(8):
+            self.shells.append([now + 0.1 + i * 0.32 + rng.uniform(0, 0.12),
+                                rng.uniform(0.14, 0.86) * WIDTH,
+                                rng.uniform(0.2, 0.46) * HEIGHT,
+                                rng.choice(FIREWORK_COLORS)])
+        for _ in range(70):
+            self.sparks.append(Spark(
+                rng.uniform(0, WIDTH), rng.uniform(-HEIGHT * 0.5, -10),
+                rng.uniform(-50, 50), rng.uniform(60, 160), now + rng.uniform(0, 0.6),
+                3.2, rng.choice(FIREWORK_COLORS), rng.uniform(8, 12),
+                FX_GRAVITY * 0.06, "confetti", True, drag=1.0))
+
+    # ---- stepping ----
+    def update(self, dt, now):
+        alive = []
+        for sp in self.sparks:
+            age = now - sp.born
+            if age >= sp.life:
+                continue
+            if age >= 0:
+                sp.vy += sp.grav * dt
+                if sp.drag:
+                    sp.vx += math.sin(now * 5 + sp.x * 0.05) * 160 * dt   # flutter
+                    sp.vx *= max(0.0, 1 - sp.drag * dt)
+                sp.x += sp.vx * dt
+                sp.y += sp.vy * dt
+            alive.append(sp)
+        self.sparks = alive
+        self.popups = [p for p in self.popups if now - p.born < p.life]
+        self.rings = [r for r in self.rings if now - r[2] < r[3]]
+        coins = []
+        for c in self.coins:
+            c[2] += FX_GRAVITY * 1.6 * dt
+            c[1] += c[2] * dt
+            if c[2] > 140:            # past the top of its jump: burst
+                self.burst(c[0], c[1], now, (C_COIN, C_SPARK), n=10, speed=170,
+                           life=0.4, size=3, kind="star")
+            else:
+                coins.append(c)
+        self.coins = coins
+        shells = []
+        for sh in self.shells:
+            if now >= sh[0] + 0.5:
+                self.burst(sh[1], sh[2], now, (sh[3], sh[3], C_SPARK), n=40,
+                           speed=340, life=1.1, size=6, grav=FX_GRAVITY * 0.18,
+                           screen=True)
+                self.burst(sh[1], sh[2], now, (C_SPARK,), n=10, speed=140,
+                           life=0.7, size=4, kind="star", screen=True)
+                self.ring(sh[1], sh[2], now, sh[3], radius=110, life=0.5,
+                          screen=True)
+            else:
+                shells.append(sh)
+        self.shells = shells
+
+    def pulse_k(self, key, now):
+        """0..1: how far into its swell a HUD counter is (0 = not pulsing)."""
+        t = now - self.hud_pulse.get(key, -99.0)
+        return 0.0 if t >= HUD_PULSE or t < 0 else 1.0 - t / HUD_PULSE
+
+    # ---- drawing ----
+    def draw(self, s, ox, oy, now, font, big_font, screen=False):
+        """World effects under the HUD, or (screen=True) the fireworks over it."""
+        for sh in (self.shells if screen else ()):  # rockets climbing to burst
+            t = now - sh[0]
+            if 0 <= t < 0.5:
+                y = HEIGHT - (HEIGHT - sh[2]) * (1 - (1 - t / 0.5) ** 2)
+                pygame.draw.circle(s, C_SPARK, (int(sh[1]), int(y)), 3)
+                pygame.draw.line(s, sh[3], (int(sh[1]), int(y) + 4),
+                                 (int(sh[1]), int(y) + 22), 2)
+        for x, y, born, life, col, rad, scr in self.rings:
+            if scr != screen:
+                continue
+            k = (now - born) / life
+            px, py = (x, y) if scr else (x - ox, y + oy)
+            w = max(1, int(5 * (1 - k)))
+            pygame.draw.circle(s, col, (int(px), int(py)), int(8 + rad * k), w)
+        for sp in self.sparks:
+            age = now - sp.born
+            if age < 0 or sp.screen != screen:
+                continue
+            k = age / sp.life
+            px, py = (sp.x, sp.y) if sp.screen else (sp.x - ox, sp.y + oy)
+            px, py = int(px), int(py)
+            if sp.kind == "confetti":
+                w = max(1, int(sp.size * abs(math.cos(now * 9 + sp.x * 0.1))))
+                pygame.draw.rect(s, sp.color, (px, py, w, int(sp.size * 0.6) + 2))
+            elif sp.kind == "chunk":
+                sz = int(sp.size)
+                pygame.draw.rect(s, sp.color, (px - sz // 2, py - sz // 2, sz, sz))
+            elif sp.kind == "star":
+                r = max(1, int(sp.size * 2.2 * (1 - k)))
+                pygame.draw.line(s, sp.color, (px - r, py), (px + r, py), 2)
+                pygame.draw.line(s, sp.color, (px, py - r), (px, py + r), 2)
+            else:
+                r = max(1, int(sp.size * (1 - k * 0.8)))
+                pygame.draw.circle(s, sp.color, (px, py), r)
+        if screen:
+            return
+        for x, y, vy, born in self.coins:
+            spin = abs(math.cos((now - born) * 22))
+            w = max(2, int(16 * spin))
+            rect = (int(x - ox - w / 2), int(y + oy - 11), w, 22)
+            pygame.draw.ellipse(s, C_COIN, rect)
+            pygame.draw.ellipse(s, C_COIN_EDGE, rect, 2)
+        for p in self.popups:
+            k = (now - p.born) / p.life
+            rise = POPUP_RISE * (1 - (1 - k) ** 2)
+            surf = (big_font if p.big else font).render(p.text, True, p.color)
+            if k < 0.15:                          # a quick pop in
+                sc = 0.5 + 0.5 * k / 0.15 + (0.25 if p.big else 0.12) * math.sin(
+                    math.pi * k / 0.15)
+                surf = pygame.transform.smoothscale(
+                    surf, (max(1, int(surf.get_width() * sc)),
+                           max(1, int(surf.get_height() * sc))))
+            if k > 0.6:
+                surf.set_alpha(int(255 * (1 - (k - 0.6) / 0.4)))
+            shadow = (big_font if p.big else font).render(p.text, True, (20, 20, 30))
+            if k > 0.6:
+                shadow.set_alpha(int(200 * (1 - (k - 0.6) / 0.4)))
+            px = int(p.x - ox - surf.get_width() / 2)
+            py = int(p.y + oy - rise - surf.get_height() / 2)
+            if k >= 0.15:
+                s.blit(shadow, (px + 2, py + 2))
+            s.blit(surf, (px, py))
+
+
 class Mushroom:
-    """Any mushroom: kind is "mushroom" (grow), "life", "spring", "gold" or "rot"."""
+    """Any mushroom: kind is "mushroom" (grow), "life", "spring", "gold", "fire"
+    or "rot"."""
     W = H = 30
 
     def __init__(self, x, y, kind="mushroom"):
@@ -1470,6 +1712,7 @@ class Hero:
             self.big = False
             self.spring_until = 0.0       # a pipe trip keeps these, a death not
             self.gold_until = 0.0
+            self.fire_until = 0.0
 
     @property
     def height(self):
@@ -1647,6 +1890,7 @@ class Game:
             "spring": build_sprite(SPRING_MUSH_PIXELS, 4),
             "gold": build_sprite(GOLD_MUSH_PIXELS, 4),
             "rot": build_sprite(ROT_MUSH_PIXELS, 4),
+            "fire": build_sprite(FIRE_MUSH_PIXELS, 4),
             "skel_a": build_sprite(SKELETON_A, 4),
             "skel_b": build_sprite(SKELETON_B, 4),
             "skel_a_r": build_sprite(SKELETON_A, 4, flip=True),
@@ -1681,6 +1925,8 @@ class Game:
         self.score = 0
         self.coins_taken = 0
         self.run_start = time.perf_counter()
+        self.fx = Effects()
+        self.won_at = 0.0
         self.world, self.level_no = world, level
         self.load_level(world, level)
         if self.music.ok:
@@ -1708,6 +1954,7 @@ class Game:
     # ---------- level plumbing ----------
     def load_level(self, world, level, keep_power=False):
         self.world, self.level_no = world, level
+        self.fx.clear()
         self.main = Level(LV.load(world, level))
         self.bonus = None
         self.in_bonus = False
@@ -1732,6 +1979,7 @@ class Game:
         self.enemies = [Enemy(c * TILE + 4, (r + 1) * TILE, kind, now)
                         for c, r, kind in self.level.data["enemies"]]
         self.fireballs = []
+        self.volleys = 0
         self.items = []
         self.hammers = []
         self.inks = []
@@ -1930,12 +2178,18 @@ class Game:
     def throw(self, now):
         if self.state != "play":
             return
-        if len([f for f in self.fireballs if f.alive]) >= MAX_FIREBALLS:
-            return
         h = self.hero
+        blaze = now < h.fire_until
+        spread = FIRE_SPREAD if blaze else (2.0,)
+        if len([f for f in self.fireballs if f.alive]) + len(spread) > \
+                MAX_FIREBALLS * len(spread):
+            return
+        self.volleys += 1
         x = h.x + (h.W + 4 if h.facing > 0 else -4)
-        self.fireballs.append(Fireball(x, h.y - h.height * 0.55,
-                                       FIREBALL_SPEED * h.facing, now))
+        for vy in spread:
+            self.fireballs.append(Fireball(x, h.y - h.height * 0.55,
+                                           FIREBALL_SPEED * h.facing, now, vy=vy,
+                                           blaze=blaze, volley=self.volleys))
 
     def restart(self, now):
         self.lives = START_LIVES
@@ -1946,6 +2200,7 @@ class Game:
     # ---------- simulation ----------
     def update(self, analog, run_flag, duck, dt, now):
         self.music.play(self.music_track())
+        self.fx.update(dt, now)
         if self.state == "piping":
             if now >= self.state_until:
                 self.finish_pipe(now)
@@ -2065,6 +2320,11 @@ class Game:
                     self.checkpoint = col
                     self.score += 200
                     self._toast("CHECKPOINT!", now, 1.2)
+                    cx, cy = (col + 0.5) * TILE, h.y - h.height
+                    self.fx.burst(cx, cy, now, FIREWORK_COLORS, n=22, speed=320,
+                                  life=0.8, size=5, kind="confetti")
+                    self.fx.pop(cx, cy - 20, "+200", now)
+                    self.fx.pulse(now, "SCORE")
 
         self.step_world(dt, now)
         if self.state != "play":
@@ -2198,22 +2458,40 @@ class Game:
         """What each mushroom does when you touch it."""
         h = self.hero
         kind = item.kind
+        cx, cy = h.x + h.W * 0.5, h.y - h.height * 0.5
+        if kind != "rot":
+            cap, glint = MUSH_FX.get(kind, MUSH_FX["mushroom"])
+            self.fx.ring(cx, cy, now, cap, radius=70)
+            self.fx.burst(cx, cy, now, (cap, glint, C_SPARK), n=18, speed=300,
+                          life=0.6, size=3.5, kind="star")
+            self.fx.pulse(now, "SCORE")
         if kind == "life":
             self.lives += 1
             self.score += 1000
             self._toast("HEART! +1 LIFE", now)
+            self.fx.pop(cx, cy - h.height * 0.6, "1UP", now, C_1UP, big=True)
+            self.fx.pulse(now, "LIVES")
         elif kind == "spring":
             h.spring_until = now + SPRING_TIME
             self.score += 500
+            self.fx.pop(cx, cy - h.height * 0.6, "+500", now)
             self._toast(f"SPRING! big jumps for {SPRING_TIME:.0f}s", now)
         elif kind == "gold":
             h.gold_until = now + GOLD_TIME
             self.score += 500
+            self.fx.pop(cx, cy - h.height * 0.6, "+500", now)
             self._toast(f"GOLD! smash through enemies for {GOLD_TIME:.0f}s", now)
+        elif kind == "fire":
+            h.fire_until = now + FIRE_TIME
+            self.score += 500
+            self.fx.pop(cx, cy - h.height * 0.6, "+500", now)
+            self._toast(f"FIRE! triple shots that burn anything for {FIRE_TIME:.0f}s",
+                        now)
         elif kind == "rot":
             if now < h.gold_until:
                 self.score += 100             # gold shrugs it off like anything else
-                self._toast("+100", now, 0.7)
+                self.fx.pop(cx, cy - h.height * 0.6, "+100", now)
+                self.fx.burst(cx, cy, now, MUSH_FX["rot"], n=10, speed=200)
                 return
             self.hurt(now)
             if self.state == "play":
@@ -2221,8 +2499,10 @@ class Game:
         elif h.grow(now):
             self.score += 1000
             self._toast("MUSHROOM! +1000", now)
+            self.fx.pop(cx, cy - h.height * 0.6, "+1000", now)
         else:
             self.score += 200
+            self.fx.pop(cx, cy - h.height * 0.6, "+200", now)
 
     def collide_entities(self, now):
         h = self.hero
@@ -2236,7 +2516,10 @@ class Game:
                     if f.alive and f.rect().colliderect(it.rect()):
                         f.alive = it.alive = False
                         self.score += 100
-                        self._toast("+100", now, 0.7)
+                        ir = it.rect()
+                        self.fx.burst(ir.centerx, ir.centery, now, MUSH_FX["rot"],
+                                      n=12, speed=220)
+                        self.fx.pop(ir.centerx, ir.top, "+100", now)
                         break
             if it.alive and hr.colliderect(it.rect()):
                 it.alive = False
@@ -2252,9 +2535,14 @@ class Game:
             for f in self.fireballs:
                 if f.alive and f.rect().colliderect(er):
                     f.alive = False
-                    if e.fireproof:
+                    if e.fireproof and not (f.blaze and e.kind == "buzzy"):
                         continue          # buzzy beetles are made for this
                     if e.armoured:
+                        # A blazing volley is three balls, but a boss takes it
+                        # as one: the fire mushroom is not a boss skip.
+                        if f.volley and getattr(e, "last_volley", 0) == f.volley:
+                            continue
+                        e.last_volley = f.volley
                         e.hp -= 1
                         e.hurt_until = now + 0.2
                         name = BOSSES[e.kind]["name"]
@@ -2263,9 +2551,18 @@ class Game:
                             continue
                         self.score += 5000
                         self._toast(f"{name} DOWN!", now, 2.0)
+                        self.fx.burst(er.centerx, er.centery, now, FIREWORK_COLORS,
+                                      n=48, speed=420, life=1.1, size=5)
+                        self.fx.ring(er.centerx, er.centery, now, C_COIN,
+                                     radius=160, life=0.7)
+                        self.fx.pop(er.centerx, er.top - 30, "+5000", now, C_COIN,
+                                    big=True)
                     e.dying = 0.25
                     self.score += 100
-                    self._toast("+100", now, 0.7)
+                    self.fx.burst(er.centerx, er.centery, now,
+                                  (C_FIRE_A, C_FIRE_B, C_SPARK), n=12, speed=220)
+                    self.fx.pop(er.centerx, er.top, "+100", now)
+                    self.fx.pulse(now, "SCORE")
             if e.dying > 0:
                 continue
             if not hr.colliderect(er):
@@ -2277,7 +2574,10 @@ class Game:
                 if not e.armoured and e.kind not in ("firebar", "podoboo", "cannon"):
                     e.dying = 0.25
                     self.score += 200
-                    self._toast("+200", now, 0.7)
+                    self.fx.burst(er.centerx, er.centery, now, MUSH_FX["gold"] + (C_SPARK,),
+                                  n=14, speed=260, kind="star")
+                    self.fx.pop(er.centerx, er.top, "+200", now, C_COIN)
+                    self.fx.pulse(now, "SCORE")
                 continue
 
             # Generous stomp: either the feet are above the enemy's middle, or we
@@ -2293,7 +2593,10 @@ class Game:
                 h.vy = -STOMP_BOUNCE
                 h.jumps_used = min(h.jumps_used, 1)
                 self.score += 100
-                self._toast("+100", now, 0.7)
+                self.fx.burst(er.centerx, er.top + 6, now, (C_SPARK, (220, 220, 230)),
+                              n=8, speed=180, life=0.35, size=4, grav=0.0)
+                self.fx.pop(er.centerx, er.top, "+100", now)
+                self.fx.pulse(now, "SCORE")
                 if not killed:
                     self._toast("bones! burn it, or it gets back up" if
                                 e.kind == "skeleton" else "shell!", now,
@@ -2320,6 +2623,11 @@ class Game:
                 if self.level.take_coin(col, row):
                     self.score += 50
                     self.coins_taken += 1
+                    cx, cy = (col + 0.5) * TILE, (row + 0.5) * TILE
+                    self.fx.burst(cx, cy, now, (C_COIN, C_SPARK), n=8, speed=150,
+                                  life=0.4, size=3, kind="star", grav=0.0)
+                    self.fx.pop(cx, cy - 14, "+50", now, C_COIN)
+                    self.fx.pulse(now, "COINS", "SCORE")
                 elif self.level.tile_at(col, row) == LV.GEM:
                     self.level.rows[row][col] = LV.EMPTY
                     self.take_gem(col, row, now)
@@ -2329,8 +2637,16 @@ class Game:
         self.gems_found.add((self.level.name, col, row))
         got = len(self.gems_found)
         self.score += 1000
+        cx, cy = (col + 0.5) * TILE, (row + 0.5) * TILE
+        self.fx.ring(cx, cy, now, (255, 110, 60), radius=80, life=0.55)
+        self.fx.burst(cx, cy, now, ((255, 90, 40), (255, 170, 110), C_SPARK), n=20,
+                      speed=300, life=0.7, size=4, kind="star")
+        self.fx.pop(cx, cy - 20, "+1000", now, (255, 170, 120))
+        self.fx.pulse(now, "SCORE")
         if got >= self.gems_total:
             self.lives += 1
+            self.fx.pop(cx, cy - 64, "1UP", now, C_1UP, big=True)
+            self.fx.pulse(now, "LIVES")
             self._toast(f"ALL {self.gems_total} EMBER GEMS! +1 LIFE", now, 2.2)
         else:
             self._toast(f"EMBER GEM {got}/{self.gems_total}", now, 1.4)
@@ -2345,8 +2661,14 @@ class Game:
         # too meant a hero swimming high in 2-2 crossed the axe without finishing.
         if h.x + h.W >= ex:
             self.state = "won"
-            self.score += 2000 if lv.end_kind == "axe" else 1000
+            bonus = 2000 if lv.end_kind == "axe" else 1000
+            self.score += bonus
             self.state_until = now + 3.0
+            self.won_at = now
+            self.fx.celebrate(now)
+            self.fx.pop(h.x + h.W * 0.5, h.y - h.height - 10, f"+{bonus}", now,
+                        C_COIN, big=True)
+            self.fx.pulse(now, "SCORE")
 
     def move_x(self, h):
         h.x += h.vx
@@ -2422,19 +2744,26 @@ class Game:
         row = r.top // TILE
         for col in (int((r.left + 4) // TILE), int((r.right - 4) // TILE)):
             what = self.level.hit_block(col, row, h.big)
+            bx = col * TILE + TILE * 0.5
             if what == "coin":
                 self.score += 50
                 self.coins_taken += 1
-                self._toast("+50", now, 0.6)
+                self.fx.coin(bx, row * TILE - 12, now)
+                self.fx.pop(bx, row * TILE - 70, "+50", now, C_COIN)
+                self.fx.pulse(now, "COINS", "SCORE")
             elif what in ITEM_SPEED:
                 self.items.append(Mushroom(col * TILE + 5, row * TILE + TILE, what))
                 self._toast({"mushroom": "a mushroom!",
                              "life": "a heart mushroom!",
                              "spring": "a spring mushroom!",
                              "gold": "a GOLD mushroom!",
+                             "fire": "a FIRE mushroom!",
                              "rot": "uh oh -- a rotten one. burn it!"}[what], now)
             elif what == "break":
                 self.score += 50
+                th = THEMES[self.level.theme]
+                self.fx.debris(bx, row * TILE + TILE * 0.5, now, th["brick"],
+                               th["brick_line"])
             if what:
                 break
 
@@ -2460,8 +2789,11 @@ class Game:
         self.draw_entities(ox, now)
         self.draw_inks(ox, now)
         self.draw_weather(th, ox, now)
+        self.fx.draw(self.screen, ox, HUD_H, now, self.font, self.big_font)
         self.draw_hud(snap, now)
         self.draw_overlays(now)
+        self.fx.draw(self.screen, ox, HUD_H, now, self.font, self.big_font,
+                     screen=True)
         pygame.display.flip()
 
     def draw_sky(self, th):
@@ -3088,8 +3420,11 @@ class Game:
 
         for f in self.fireballs:
             fx, fy = int(f.x - ox), int(f.y + HUD_H)
+            if f.blaze:                     # hotter: a red rim, a white core
+                pygame.draw.circle(s, C_BLAZE_RIM, (fx, fy), f.R + 2)
             pygame.draw.circle(s, C_FIRE_A, (fx, fy), f.R)
-            pygame.draw.circle(s, C_FIRE_B, (fx, fy), max(2, f.R - 4))
+            pygame.draw.circle(s, (255, 255, 240) if f.blaze else C_FIRE_B,
+                               (fx, fy), max(2, f.R - 4))
 
         h = self.hero
         if now < h.invuln_until and int(now * 20) % 2 == 0:
@@ -3102,10 +3437,11 @@ class Game:
         if h.ducking:
             spr = pygame.transform.scale(
                 spr, (spr.get_width(), max(8, int(spr.get_height() * 0.62))))
-        # Powers show on the hero: a gold shimmer, or a teal tint for spring. Both
-        # flicker for their last couple of seconds, so running out is never a
-        # surprise.
+        # Powers show on the hero: a gold shimmer, a red-orange flicker for fire,
+        # or a teal tint for spring. All flicker for their last couple of
+        # seconds, so running out is never a surprise.
         for until, tint, shimmer in ((h.gold_until, (150, 110, 0), True),
+                                     (h.fire_until, (110, 30, 0), True),
                                      (h.spring_until, (0, 60, 70), False)):
             left = until - now
             if left > 0 and (left > POWER_WARN or int(now * 8) % 2 == 0):
@@ -3142,12 +3478,23 @@ class Game:
         label = self.level.name if self.in_bonus else \
             f"{self.world}-{self.level_no}"
         x = 18
-        for txt in (f"SCORE {self.score:06d}", f"COINS {self.coins_taken:02d}",
-                    f"LIVES {max(0, self.lives)}", f"WORLD {label}",
-                    f"TIME {elapsed:3d}"):
-            surf = self.font.render(txt, True, C_TEXT)
-            self.screen.blit(surf, (x, 12))
-            x += surf.get_width() + 26
+        for key, txt in (("SCORE", f"SCORE {self.score:06d}"),
+                         ("COINS", f"COINS {self.coins_taken:02d}"),
+                         ("LIVES", f"LIVES {max(0, self.lives)}"),
+                         ("WORLD", f"WORLD {label}"), ("TIME", f"TIME {elapsed:3d}")):
+            # A counter that just went up swells and flashes for a moment.
+            k = self.fx.pulse_k(key, now)
+            col = C_1UP if key == "LIVES" else C_COIN
+            surf = self.font.render(txt, True, C_TEXT if k <= 0 else col)
+            w, hgt = surf.get_size()
+            if k > 0:
+                sc = 1 + 0.16 * math.sin(math.pi * k)
+                big = pygame.transform.smoothscale(surf, (int(w * sc), int(hgt * sc)))
+                self.screen.blit(big, (x + w // 2 - big.get_width() // 2,
+                                       12 + hgt // 2 - big.get_height() // 2))
+            else:
+                self.screen.blit(surf, (x, 12))
+            x += w + 26
         # Gems found, then running powers, on a second line under the score.
         x = 18
         if self.gems_total:
@@ -3164,7 +3511,8 @@ class Game:
             x += 18
         h = self.hero
         for name, until, col in (("SPRING", h.spring_until, (90, 220, 235)),
-                                 ("GOLD", h.gold_until, (255, 205, 60))):
+                                 ("GOLD", h.gold_until, (255, 205, 60)),
+                                 ("FIRE", h.fire_until, (255, 120, 60))):
             left = until - now
             if left <= 0:
                 continue
@@ -3368,12 +3716,36 @@ class Game:
             banner = ("GAME OVER", "R to try again")
         if banner:
             box = pygame.Rect(WIDTH // 2 - 320, HEIGHT // 2 - 90, 640, 160)
+            won = self.state == "won"
+            t = now - self.won_at
+            if won and t < 0.5:
+                # Drop in from above and settle with a little overshoot.
+                k = t / 0.5
+                ease = 1 + 2.7 * (k - 1) ** 3 + 1.7 * (k - 1) ** 2
+                box.y = int(-box.h + (box.y + box.h) * ease)
             shade = pygame.Surface(box.size, pygame.SRCALPHA)
             shade.fill((10, 12, 20, 220))
             self.screen.blit(shade, box.topleft)
             pygame.draw.rect(self.screen, (90, 110, 150), box, 2)
-            t = self.big_font.render(banner[0], True, C_COIN)
-            self.screen.blit(t, (box.centerx - t.get_width() // 2, box.y + 28))
+            col = C_COIN
+            if won:                               # the title shimmers gold to white
+                g = 0.5 + 0.5 * math.sin(t * 7)
+                col = tuple(int(a + (255 - a) * g * 0.6) for a in C_COIN)
+            title = self.big_font.render(banner[0], True, col)
+            if won:
+                sc = 1 + 0.05 * math.sin(t * 6)
+                title = pygame.transform.smoothscale(
+                    title, (int(title.get_width() * sc), int(title.get_height() * sc)))
+            ty = box.y + 50 - title.get_height() // 2
+            self.screen.blit(title, (box.centerx - title.get_width() // 2, ty))
+            if won:                               # two glints circling the title
+                for i in (0, 1):
+                    a = t * 3 + i * math.pi
+                    gx = box.centerx + int(math.cos(a) * (title.get_width() / 2 + 26))
+                    gy = box.y + 50 + int(math.sin(a) * 26)
+                    r = 6 + int(3 * math.sin(t * 10 + i))
+                    pygame.draw.line(self.screen, C_SPARK, (gx - r, gy), (gx + r, gy), 2)
+                    pygame.draw.line(self.screen, C_SPARK, (gx, gy - r), (gx, gy + r), 2)
             s = self.small.render(banner[1], True, C_TEXT)
             self.screen.blit(s, (box.centerx - s.get_width() // 2, box.y + 96))
 

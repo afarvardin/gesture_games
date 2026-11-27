@@ -33,6 +33,7 @@ QLIFE = "h"               # heart mushroom: an extra life
 QSPRING = "j"             # spring mushroom: higher jumps for a while
 QGOLD = "g"               # gold mushroom: a few seconds of being untouchable
 QROT = "r"                # rot mushroom: poison -- jump it or burn it
+QFIRE = "f"               # fire mushroom: triple shots that burn buzzy beetles
 USED = "U"                # a block that has been hit
 PIPE = "P"                # pipe body (solid)
 PIPE_IN = "D"             # pipe mouth you can enter by ducking on it
@@ -57,10 +58,10 @@ SPRING = "^"              # springboard (World 6): land on it to be thrown high
 
 # What each kind of ? block gives up when it is bumped.
 QBLOCKS = {QCOIN: "coin", QMUSH: "mushroom", QLIFE: "life", QSPRING: "spring",
-           QGOLD: "gold", QROT: "rot"}
+           QGOLD: "gold", QROT: "rot", QFIRE: "fire"}
 
 SOLID = frozenset({GROUND, STONE, BRICK, QCOIN, QMUSH, QLIFE, QSPRING, QGOLD,
-                   QROT, USED, PIPE, PIPE_IN, SPRING,
+                   QROT, QFIRE, USED, PIPE, PIPE_IN, SPRING,
                    BRIDGE, EXIT, CANNON})
 DEADLY = frozenset({LAVA})
 
@@ -1113,10 +1114,10 @@ def w5_1():
         b.gap(a, a + 1)
     b.start(3)
     b.enemy(12, "koopa")
-    b.run(FLOOR - 4, 8, "BB?BB")
+    b.run(FLOOR - 4, 8, "BBfBB")
     b.cannon(20, height=2)
     b.enemy(24, "goomba")
-    b.run(FLOOR - 5, 22, "BBB")
+    b.run(FLOOR - 5, 22, "BjB")
     b.coins(FLOOR - 6, 22, 3)
     b.cannon(38, height=3)
     b.enemy(42, "koopa")
@@ -1148,7 +1149,7 @@ def w5_2():
     b.start(3)
     b.enemy(11, "goomba")
     b.enemy(12, "koopa")
-    b.run(FLOOR - 4, 8, "BB?BB")
+    b.run(FLOOR - 4, 8, "BBgBB")
     b.pipe(18, height=2, enterable=True, dest="bonus")
     b.cannon(34, height=2)
     b.run(FLOOR - 5, 36, "BMB")
@@ -1193,6 +1194,7 @@ def w5_3():
     b.start(3)
     b.mushroom_platform(FLOOR - 5, 8, 4)
     b.flyer(14, FLOOR - 6, "para")
+    b.run(FLOOR - 4, 13, "BjB")
     b.mushroom_platform(FLOOR - 4, 26, 5)
     b.enemy(32, "koopa")
     b.flyer(33, FLOOR - 7, "para")
@@ -1221,7 +1223,7 @@ def w5_4():
     b.start(3)
     for a in (18, 32, 48, 64, 80, 96):
         b.lava(a, a + 1)
-    b.run(FLOOR - 4, 10, "XXX")
+    b.run(FLOOR - 4, 10, "XjX")
     b.firebar(14, FLOOR - 5, length=4)
     b.podoboo(19)
     b.firebar(28, FLOOR - 6, length=5)
@@ -1280,7 +1282,7 @@ def w6_1():
     b.coins(FLOOR - 4, 84, 6)
     b.cannon(92, height=3)
     b.enemy(110, "buzzy")
-    b.run(FLOOR - 4, 106, "rB?")
+    b.run(FLOOR - 4, 106, "rBf")
     b.stairs(114, 4)
     b.flag(120)
     b.springboard(81)
@@ -1300,7 +1302,7 @@ def w6_2():
     b.start(3)
     b.enemy(11, "goomba")
     b.enemy(12, "koopa")
-    b.run(FLOOR - 4, 8, "BB?BB")
+    b.run(FLOOR - 4, 8, "BBfBB")
     b.pipe(18, height=2)
     b.vine(24, "sky")
     b.enemy(42, "koopa")
@@ -1312,11 +1314,11 @@ def w6_2():
     b.pipe(70, height=2)
     b.enemy(88, "koopa")
     b.enemy(89, "goomba")
-    b.run(FLOOR - 4, 84, "BB?BB")
+    b.run(FLOOR - 4, 84, "BBgBB")
     b.pipe(94, height=3)
     b.cannon(98, height=2)
     b.enemy(114, "buzzy")
-    b.run(FLOOR - 5, 110, "BBB")
+    b.run(FLOOR - 5, 110, "BjB")
     b.coins(FLOOR - 6, 110, 3)
     b.pipe(120, height=2)
     b.stairs(122, 4)
@@ -1354,10 +1356,12 @@ def w6_3():
         b.gap(a, a + 1)
     b.start(3)
     b.mushroom_platform(FLOOR - 3, 8, 5)
+    b.run(FLOOR - 5, 10, "BjB")
     b.flyer(13, FLOOR - 5, "para")
     b.mushroom_platform(FLOOR - 5, 24, 5)
     b.flyer(29, FLOOR - 7, "para")
     b.mushroom_platform(FLOOR - 3, 40, 5)
+    b.run(FLOOR - 5, 42, "BgB")
     b.enemy(46, "koopa")
     b.mushroom_platform(FLOOR - 5, 56, 5)
     b.flyer(61, FLOOR - 7, "para")
@@ -1384,7 +1388,7 @@ def w6_4():
     b.start(3)
     for a in (18, 34, 52, 70, 88):
         b.lava(a, a + 1)
-    b.run(FLOOR - 4, 10, "XXX")
+    b.run(FLOOR - 4, 10, "XfX")
     b.firebar(14, FLOOR - 5, length=4)
     b.podoboo(19)
     b.lift(24, FLOOR - 6, "lift_v", span=3, width=3)
@@ -1427,7 +1431,7 @@ def w7_1():
     for a in (30, 54, 78, 102):
         b.gap(a, a + 1)
     b.start(3)
-    b.run(FLOOR - 4, 8, "BB?BB")
+    b.run(FLOOR - 4, 8, "BBjBB")
     b.lakitu(34)
     b.cannon(20, height=2)
     b.enemy(24, "koopa")
@@ -1442,7 +1446,7 @@ def w7_1():
     b.run(FLOOR - 4, 88, "?Bg")
     b.enemy(92, "goomba")
     b.cannon(96, height=2)
-    b.run(FLOOR - 5, 110, "BBB")
+    b.run(FLOOR - 5, 110, "BfB")
     b.coins(FLOOR - 6, 110, 3)
     b.stairs(114, 4)
     b.flag(120)
@@ -1522,7 +1526,7 @@ def w7_4():
     b.start(3)
     for a in (16, 32, 74, 86):
         b.lava(a, a + 1)
-    b.run(FLOOR - 4, 8, "XXX")
+    b.run(FLOOR - 4, 8, "XgX")
     b.firebar(12, FLOOR - 5, length=4)
     b.podoboo(17)
     b.enemy(26)
@@ -1572,7 +1576,7 @@ def w8_1():
     b.start(3)
     b.enemy(11, "buzzy")
     b.enemy(12, "goomba")
-    b.run(FLOOR - 4, 8, "BB?BB")
+    b.run(FLOOR - 4, 8, "BBjBB")
     b.cannon(18, height=2)
     b.enemy(36, "koopa")
     b.run(FLOOR - 5, 32, "BMB")
@@ -1582,7 +1586,7 @@ def w8_1():
     b.cannon(60, height=2)
     b.enemy(62, "skeleton")
     b.enemy(76, "koopa")
-    b.run(FLOOR - 4, 72, "rB?")
+    b.run(FLOOR - 4, 72, "rBf")
     b.cannon(80, height=3)
     b.enemy(98, "buzzy")
     b.stairs(94, 3)
@@ -1609,7 +1613,7 @@ def w8_2():
         b.gap(a, a + 1)
     b.start(3)
     b.enemy(12, "koopa")
-    b.run(FLOOR - 4, 8, "BB?BB")
+    b.run(FLOOR - 4, 8, "BBgBB")
     b.enemy(16, "skeleton")
     b.cannon(20, height=2)
     b.cannon(24, height=3)
@@ -1645,7 +1649,7 @@ def w8_3():
     b.floor()
     b.start(3)
     b.enemy(12, "koopa")
-    b.run(FLOOR - 4, 8, "BBjBB")
+    b.run(FLOOR - 4, 8, "fBjBB")
     # Three pairs, not four, and spaced further apart. With eight bros there was
     # nearly always a hammer in flight somewhere in the cluster, and a walking
     # player could never find a gap to move into.
@@ -1684,7 +1688,7 @@ def w8_4():
     b.start(3)
     for a in (16, 32, 76, 88):
         b.lava(a, a + 1)
-    b.run(FLOOR - 4, 8, "XXX")
+    b.run(FLOOR - 4, 8, "XfX")
     b.firebar(12, FLOOR - 5, length=4)
     b.podoboo(17)
     b.enemy(26, "skeleton")
