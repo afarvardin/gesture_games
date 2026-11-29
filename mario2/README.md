@@ -124,10 +124,10 @@ paintings but still use the old pixel enemies.
 ## Running and options
 
 ```bash
-./run.sh mario                          # from the repo root (also: platformer, plat)
-./run.sh mario --world 3 --level 3      # jump straight to the moving lifts
-./run.sh mario --no-camera              # keyboard only, no webcam needed
-./run.sh mario --fullscreen             # start full screen (or press F in game)
+./run.sh mario2                         # from the repo root (also: platformer2, plat2)
+./run.sh mario2 --world 3 --level 3     # jump straight to the moving lifts
+./run.sh mario2 --no-camera             # keyboard only, no webcam needed
+./run.sh mario2 --fullscreen            # start full screen (or press F in game)
 ```
 
 Anything after the game name is passed straight through to `platformer.py`:
@@ -209,7 +209,7 @@ is nothing to calibrate. The HUD names the hand holding each role (`STEER left`,
 ### Recording and analysing a session
 
 ```bash
-./run.sh mario --log                                  # writes mario/play-log-<time>.csv
+./run.sh mario2 --log                                 # writes mario2/play-log-<time>.csv
 ../.venv/bin/python analyse_log.py play-log-*.csv     # turn it into a tuning report
 ```
 

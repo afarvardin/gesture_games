@@ -32,6 +32,16 @@ case "$GAME" in
         cd "$SCRIPT_DIR/mario" || exit 1
         exec "$SCRIPT_DIR/.venv/bin/python3" platformer.py "$@"
         ;;
+    mario2|platformer2|plat2)
+        echo "🍄 Starting the redrawn Gesture Platformer (mario2)..."
+        shift
+        if [ ! -d "$SCRIPT_DIR/mario2" ]; then
+            echo "mario2/ is not here: it lives on the mario2 branch (git checkout mario2)."
+            exit 1
+        fi
+        cd "$SCRIPT_DIR/mario2" || exit 1
+        exec "$SCRIPT_DIR/.venv/bin/python3" platformer.py "$@"
+        ;;
     spike|two_hand)
         echo "🖐️🖐️ Starting the two-hand control spike (latency measurement tool)..."
         shift                       # pass any remaining flags (e.g. --log) through
@@ -39,12 +49,13 @@ case "$GAME" in
         exec "$SCRIPT_DIR/.venv/bin/python3" two_hand_spike.py "$@"
         ;;
     *)
-        echo "Usage: ./run.sh [pacman | fruit_ninja | platformer | spike]"
+        echo "Usage: ./run.sh [pacman | fruit_ninja | platformer | mario2 | spike]"
         echo ""
         echo "Available games:"
         echo "  ./run.sh pacman       - Start Gesture Pac-Man"
         echo "  ./run.sh fruit_ninja  - Start Gesture Fruit Ninja"
         echo "  ./run.sh platformer   - Start the Gesture Platformer (two hands)"
+        echo "  ./run.sh mario2       - Start the redrawn platformer (mario2 branch)"
         echo "  ./run.sh spike        - Two-hand control spike (not a game; see mario/README.md)"
         exit 1
         ;;
