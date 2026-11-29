@@ -1703,6 +1703,7 @@ def w8_4():
     b.enemy(72, "skeleton")
     b.podoboo(77)
     b.firebar(82, FLOOR - 6, length=5)
+    b.run(FLOOR - 4, 92, "XjX")          # wings for the climb and the Magma King
     b.ramp_to(100, FLOOR - 3)
 
     b.platform(FLOOR - 3, 100, 14, kind=STONE)
