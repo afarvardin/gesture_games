@@ -605,6 +605,12 @@ check("and enemies you walk into are smashed",
       e.dying > 0 and g.lives == P.START_LIVES and g.state == "play")
 g = touch("spring", now)
 h = g.hero
+check("a spring mushroom gives Mario wings", g.draw_wings(g.screen, h.rect(), 0, now + 1))
+h.grounded = False
+check("and they flap while he is in the air", g.draw_wings(g.screen, h.rect(), 0, now + 1.1))
+check("and are gone when the power runs out",
+      not g.draw_wings(g.screen, h.rect(), 0, now + P.SPRING_TIME + 1))
+h.grounded = True
 h.grounded, h.jumps_used = True, 0
 h.request_jump(0.45, now + 1)
 sprung = -h.vy

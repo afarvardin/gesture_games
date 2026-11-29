@@ -313,6 +313,8 @@ C_COIN_EDGE = (188, 138, 20)
 C_FIRE_A = (255, 156, 40)
 C_FIRE_B = (255, 232, 130)
 C_BLAZE_RIM = (230, 50, 30)
+C_WING = (250, 252, 255)
+C_WING_EDGE = (120, 180, 230)
 C_FLAG = (240, 240, 240)
 C_FLAG_POLE = (72, 72, 84)
 C_LAVA_A = (232, 70, 20)
@@ -3452,7 +3454,39 @@ class Game:
                 spr.fill(tint, special_flags=pygame.BLEND_RGB_ADD)
                 break
         bob = int(math.sin(h.walk_phase) * 2) if (h.grounded and abs(h.vx) > 0.2) else 0
+        self.draw_wings(s, r, ox, now)          # behind him, so under the sprite
         s.blit(spr, (r.x - ox - 5, r.bottom + HUD_H - spr.get_height() + bob))
+
+    def draw_wings(self, s, r, ox, now):
+        """The spring mushroom's wings: three feathers fanned from the back
+        shoulder. They beat fast while Mario is in the air, rise a little harder
+        when he is going up, and rest folded on the ground. Purely visual."""
+        h = self.hero
+        left = h.spring_until - now
+        if left <= 0 or not (left > POWER_WARN or int(now * 8) % 2 == 0):
+            return False
+        grow = min(1.0, (now - (h.spring_until - SPRING_TIME)) / 0.3)   # sprout
+        back = -h.facing
+        sx = r.centerx - ox + back * r.w * 0.2
+        sy = r.top + HUD_H + h.height * 0.32
+        if h.grounded:
+            lift = 28 + 6 * math.sin(now * 3)                  # folded, breathing
+        else:
+            beat = math.sin(now * (26 if h.vy < 0 else 18))
+            lift = 52 + 42 * beat
+        for i, length in enumerate((40, 34, 27)):
+            ang = math.radians(lift - i * 24)
+            ln = length * grow
+            tip = (sx + back * math.cos(ang) * ln, sy - math.sin(ang) * ln)
+            # A feather is a thin kite: the shoulder, two sides, the tip.
+            nx, ny = -math.sin(ang) * back, -math.cos(ang)
+            mid = (sx + (tip[0] - sx) * 0.55, sy + (tip[1] - sy) * 0.55)
+            w = 7 * grow
+            pts = [(sx, sy), (mid[0] + nx * w, mid[1] + ny * w), tip,
+                   (mid[0] - nx * w, mid[1] - ny * w)]
+            pygame.draw.polygon(s, C_WING, pts)
+            pygame.draw.polygon(s, C_WING_EDGE, pts, 2)
+        return True
 
     def draw_steer_bar(self, snap, x, y, w=240, h=18):
         bar = pygame.Rect(x, y, w, h)
