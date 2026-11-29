@@ -174,9 +174,11 @@ class Canvas:
         self._mask = pygame.Surface(self.surf.get_size(), pygame.SRCALPHA)
 
     def part(self, draw, base, ink=INK, ow=1.0, bevel=None, amb=0.45, spec=0.35,
-             shine=24.0, alpha=255):
+             shine=24.0, alpha=255, bands=None):
         """One lit shape. draw(mask, colour) paints its silhouette; it gets an
-        outline of ow design px (none if ink is None) and is shaded as a dome."""
+        outline of ow design px (none if ink is None) and is shaded as a dome.
+        bands: [(y_from, y_to, colour)] in design px recolour horizontal stripes
+        of it (a striped jumper) while keeping the one, continuous shading."""
         mk = self._mask
         mk.fill((0, 0, 0, 0))
         draw(mk, WHITE)
@@ -196,7 +198,17 @@ class Canvas:
             if alpha < 255:
                 grown = (grown.astype(np.uint16) * alpha // 255).astype(np.uint8)
             self.surf.blit(_surf(np.array(ink[:3], np.uint8), grown), (x0, y0))
-        rgb = _lit_rgb(crop, base, bevel * SS if bevel else None, amb, spec, shine)
+        if bands:
+            grey = 200.0
+            rgb = _lit_rgb(crop, (grey, grey, grey), bevel * SS if bevel else None, amb,
+                           spec, shine).astype(np.float32)
+            ys = (y0 + np.arange(crop.shape[1])) / SS
+            col = np.tile(np.array(base[:3], np.float32), (len(ys), 1))
+            for b0, b1, bc in bands:
+                col[(ys >= b0) & (ys < b1)] = bc[:3]
+            rgb = np.clip(rgb * col[None, :, :] / grey, 0, 255).astype(np.uint8)
+        else:
+            rgb = _lit_rgb(crop, base, bevel * SS if bevel else None, amb, spec, shine)
         if alpha < 255:
             crop = (crop.astype(np.uint16) * alpha // 255).astype(np.uint8)
         self.surf.blit(_surf(rgb, crop), (x0, y0))
@@ -273,50 +285,66 @@ def draw_background(screen, pair, ox, top):
 # ==========================================
 # THE HERO
 # ==========================================
-# Our own hero: a young explorer in a leather flying cap with goggles, a red
-# scarf, a blue jacket, sand trousers and brown boots.
+# Aiden as the hero, drawn from a photo of him (art/heros/, which git ignores):
+# curly dark-brown hair with a fringe, big brown eyes, a wide grin, his striped
+# blue / cream / grey jumper with blue ribbed cuffs, white pyjama trousers with
+# blue dinosaurs, and blue trainers.
 HERO_COLS = dict(
-    skin=(248, 204, 166), hair=(104, 62, 36), cap=(160, 98, 54), trim=(246, 234, 212),
-    rim=(230, 182, 72), lens=(128, 220, 246), strap=(92, 58, 38), scarf=(232, 62, 48),
-    jacket=(52, 112, 224), pants=(214, 178, 118), boot=(104, 62, 36),
-    belt=(80, 48, 30), buckle=(246, 208, 96), iris=(96, 60, 34), mouth=(150, 46, 52),
-    blush=(255, 130, 130),
+    skin=(240, 196, 160), hair=(76, 46, 30), hair_lt=(128, 86, 56), iris=(84, 52, 32),
+    mouth=(124, 32, 44), tongue=(236, 116, 122), teeth=(255, 255, 250),
+    blush=(255, 128, 120),
+    blue=(142, 172, 210), cream=(244, 240, 230), grey=(150, 154, 164), rib=(118, 156, 208),
+    pyjama=(236, 240, 247), dino=((92, 150, 216), (80, 184, 170)),
+    shoe=(64, 120, 214), sole=(248, 248, 248), label=(46, 56, 92),
 )
 # Design sizes, chosen so the drawn figure sits inside the hitbox in platformer.py
-# (30x38 small, 30x72 big): the head may poke a couple of px above it, as before.
+# (30x38 small, 30x72 big): the hair may poke a couple of px above it, as before.
 HERO_DIM = {
     False: dict(W=40, H=44, hr=10.0, neck=7.4, torso=10.5, tw=13.5, thigh=4.7,
-                shin=4.5, lw=3.0, arm=8.0, aw=2.5, bw=4.6, bh=2.6, tail=10.0),
+                shin=4.5, lw=3.0, arm=8.0, aw=2.5, bw=4.6, bh=2.6),
     True: dict(W=48, H=80, hr=12.0, neck=10.5, torso=23.0, tw=18.5, thigh=12.0,
-               shin=11.5, lw=4.0, arm=17.0, aw=3.2, bw=5.6, bh=3.2, tail=15.0),
+               shin=11.5, lw=4.0, arm=17.0, aw=3.2, bw=5.6, bh=3.2),
 }
 WALK_FRAMES = 8
+
+# His hair, in head radii from the centre of his head, facing right: the outline
+# from the nape, over the top, down to the fringe and back round behind the ear,
+# then the curls that make the edge bumpy.
+HAIR = [(-0.9, 0.56), (-1.06, 0.14), (-1.06, -0.36), (-0.84, -0.8), (-0.38, -1.06),
+        (0.16, -1.08), (0.64, -0.9), (0.96, -0.56), (1.02, -0.3),
+        (0.9, -0.22), (0.8, -0.1), (0.66, -0.28), (0.5, -0.12), (0.34, -0.3),
+        (0.16, -0.16), (-0.02, -0.32), (-0.24, -0.18), (-0.44, -0.02), (-0.5, 0.3),
+        (-0.64, 0.58)]
+CURLS = [(-0.96, 0.38, 0.2), (-1.04, -0.06, 0.22), (-0.98, -0.5, 0.22), (-0.7, -0.88, 0.22),
+         (-0.24, -1.02, 0.2), (0.24, -1.02, 0.2), (0.66, -0.84, 0.2), (0.94, -0.5, 0.18),
+         (-0.78, 0.58, 0.16)]
+SHINE_CURLS = [[(-0.72, -0.62), (-0.52, -0.8), (-0.3, -0.76)],
+               [(0.0, -0.92), (0.24, -0.98), (0.46, -0.86)],
+               [(-0.96, -0.18), (-0.92, 0.06), (-0.8, 0.2)],
+               [(0.5, -0.56), (0.72, -0.62), (0.88, -0.46)],
+               [(-0.36, -0.5), (-0.14, -0.6), (0.06, -0.52)]]
 
 
 def _hero_pose(name, i):
     """Leg (thigh angle, knee bend) and arm angles in degrees: 0 is straight
-    down, positive is forward. tail: the scarf's angle above straight back."""
+    down, positive is forward."""
     if name == "walk":
         p = 2 * math.pi * i / WALK_FRAMES
         s, c = math.sin(p), math.cos(p)
         return dict(legs=((26 * s, 50 * max(0.0, c)), (-26 * s, 50 * max(0.0, -c))),
-                    arms=(-34 * s, 34 * s), ground=True, tail=12, wave=p, mouth="smile")
+                    arms=(-34 * s, 34 * s), ground=True, mouth="grin")
     if name == "jump":
-        return dict(legs=((62, 88), (-12, 36)), arms=(78, -168), ground=False,
-                    tail=-38, wave=1.0, mouth="open")
+        return dict(legs=((62, 88), (-12, 36)), arms=(78, -168), ground=False, mouth="open")
     if name == "fall":
-        return dict(legs=((22, 30), (-18, 46)), arms=(96, -128), ground=False,
-                    tail=42, wave=2.0, mouth="open")
+        return dict(legs=((22, 30), (-18, 46)), arms=(96, -128), ground=False, mouth="open")
     if name == "duck":
-        return dict(legs=((95, 165), (70, 150)), arms=(38, 12), ground=True,
-                    tail=-20, wave=0.5, crouch=True, mouth="smile")
+        return dict(legs=((95, 165), (70, 150)), arms=(38, 12), ground=True, crouch=True,
+                    mouth="grin")
     if name == "swim":
-        return (dict(legs=((24, 24), (-26, 12)), arms=(104, -150), ground=False,
-                     tail=4, wave=0.0, mouth="smile") if i == 0 else
-                dict(legs=((-8, 12), (16, 32)), arms=(62, 64), ground=False,
-                     tail=-6, wave=2.0, mouth="smile"))
-    return dict(legs=((4, 6), (-4, 6)), arms=(8, -8), ground=True, tail=-58,
-                wave=0.0, mouth="smile")
+        return (dict(legs=((24, 24), (-26, 12)), arms=(104, -150), ground=False, mouth="grin")
+                if i == 0 else
+                dict(legs=((-8, 12), (16, 32)), arms=(62, 64), ground=False, mouth="grin"))
+    return dict(legs=((4, 6), (-4, 6)), arms=(8, -8), ground=True, mouth="grin")
 
 
 def _hero_frame(big, name, i=0):
@@ -341,127 +369,119 @@ def _hero_frame(big, name, i=0):
     top = hip[1] - torso
     head = (fx + 1.0, top - D["neck"] * (0.7 if crouch else 1.0))
     hx, hy = head
-    dark = 0.74
+    dark = 0.76
 
-    def arm_pts(sh, ang):
-        a = math.radians(ang)
-        v = (math.sin(a) * D["arm"], math.cos(a) * D["arm"])
-        return (sh[0] + v[0] * 0.7, sh[1] + v[1] * 0.7), (sh[0] + v[0], sh[1] + v[1])
+    def at(p, q, t):
+        return (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t)
 
     sh_y = top + D["aw"] * 1.7
     sh_front, sh_back = (fx + tw * 0.1, sh_y), (fx - tw * 0.2, sh_y)
 
     def arm(sh, ang, k):
-        elbow, hand = arm_pts(sh, ang)
-        cv.part(lambda s, c: capsule(s, c, sh, elbow, D["aw"]), mul(C["jacket"], k))
-        cv.part(lambda s, c: circle(s, c, hand, D["aw"] * 1.1), mul(C["skin"], k), ow=0.8)
+        """Cream upper sleeve, grey forearm, a blue ribbed cuff, then his hand."""
+        a = math.radians(ang)
+        hand = (sh[0] + math.sin(a) * D["arm"], sh[1] + math.cos(a) * D["arm"])
+        aw = D["aw"]
+        cv.part(lambda s, c: capsule(s, c, sh, at(sh, hand, 0.42), aw), mul(C["cream"], k))
+        cv.part(lambda s, c: capsule(s, c, at(sh, hand, 0.4), at(sh, hand, 0.68), aw * 0.97),
+                mul(C["grey"], k))
+        cv.part(lambda s, c: capsule(s, c, at(sh, hand, 0.66), at(sh, hand, 0.76), aw * 1.02),
+                mul(C["rib"], k), ow=0.8)
+
+        def hand_shape(s, c):
+            capsule(s, c, at(sh, hand, 0.76), hand, aw * 0.62)
+            circle(s, c, hand, aw * 1.08)
+        cv.part(hand_shape, mul(C["skin"], k), ow=0.8)
 
     def leg(knee, ank, k):
         kp = (hip[0] + knee[0], hip[1] + knee[1])
         ap = (hip[0] + ank[0], hip[1] + ank[1])
+        hp = (hip[0], hip[1] - D["lw"] * 0.6)
 
         def pants(s, c):
-            capsule(s, c, (hip[0], hip[1] - D["lw"] * 0.6), kp, D["lw"])
+            capsule(s, c, hp, kp, D["lw"])
             capsule(s, c, kp, ap, D["lw"] * 0.9)
-        cv.part(pants, mul(C["pants"], k))
-        cv.part(lambda s, c: ellipse(s, c, (ap[0] + D["bw"] * 0.35, ap[1] + D["bh"] * 0.2),
-                                     D["bw"], D["bh"]), mul(C["boot"], k), spec=0.5)
+        cv.part(pants, mul(C["pyjama"], k), spec=0.2)
+
+        def dinos(s):                       # the little dinosaurs on his pyjamas
+            for j, (t, p, q, off) in enumerate(((0.4, hp, kp, 0.3), (0.85, hp, kp, -0.35),
+                                                (0.45, kp, ap, 0.2))):
+                c0 = at(p, q, t)
+                col = mul(C["dino"][j % 2], k)
+                ellipse(s, col, (c0[0] + D["lw"] * off, c0[1]), D["lw"] * 0.36, D["lw"] * 0.24,
+                        0.5 * j)
+                circle(s, col, (c0[0] + D["lw"] * (off + 0.3), c0[1] - D["lw"] * 0.2),
+                       D["lw"] * 0.15)
+        cv.flat(dinos)
+        foot = (ap[0] + D["bw"] * 0.35, ap[1] + D["bh"] * 0.15)
+        cv.part(lambda s, c: ellipse(s, c, foot, D["bw"], D["bh"]), mul(C["shoe"], k), spec=0.5)
+        cv.part(lambda s, c: ellipse(s, c, (foot[0] + D["bw"] * 0.06, foot[1] + D["bh"] * 0.72),
+                                     D["bw"] * 1.02, D["bh"] * 0.36),
+                mul(C["sole"], k), ow=0.6, bevel=1.0)
 
     # ---- back to front ----
     arm(sh_back, P["arms"][1], dark)
     leg(*legs[1], dark)
     leg(*legs[0], 1.0)
 
-    # the scarf's tail streams out behind
-    phi = math.radians(P["tail"])
-    start = (fx - tw * 0.28, top + 0.8)
-    pts = []
-    for j in range(6):
-        t = j / 5
-        wave = math.sin(P["wave"] + t * 4.0) * 1.4 * t * (r / 10)
-        pts.append((start[0] - math.cos(phi) * D["tail"] * t + math.sin(phi) * wave,
-                    start[1] - math.sin(phi) * D["tail"] * t + math.cos(phi) * wave))
+    # his striped jumper: blue across the chest, then cream, then grey, a ribbed hem
+    th = torso + D["lw"] * 0.7
+    cv.part(lambda s, c: rrect(s, c, fx - tw / 2, top, tw, th, tw * 0.42), C["grey"],
+            spec=0.25, bands=[(top - 1, top + th * 0.36, C["blue"]),
+                              (top + th * 0.36, top + th * 0.64, C["cream"]),
+                              (top + th * 0.9, top + th + 1, C["rib"])])
+    if big:                                 # the patch and the stitched lettering
+        cv.part(lambda s, c: rrect(s, c, fx - tw * 0.02, top + th * 0.43, tw * 0.4, th * 0.12, 0.5),
+                (250, 250, 250), ink=C["label"], ow=0.6, bevel=0.8)
+        cv.flat(lambda s: thick(s, (250, 252, 255), [(fx - tw * 0.05, top + th * 0.2),
+                                                    (fx + tw * 0.15, top + th * 0.14),
+                                                    (fx + tw * 0.35, top + th * 0.22)], 0.7))
+    cv.part(lambda s, c: ellipse(s, c, (fx + 0.8, top + 0.4), tw * 0.34, D["aw"] * 0.55),
+            C["rib"], ow=0.7, bevel=1.0)
 
-    def tail(s, c):
-        for j in range(5):
-            capsule(s, c, pts[j], pts[j + 1], D["aw"] * (1.0 - 0.45 * j / 5))
-    cv.part(tail, mul(C["scarf"], 0.86))
-
-    # jacket, belt, zip
-    cv.part(lambda s, c: rrect(s, c, fx - tw / 2, top, tw, torso + D["lw"] * 0.7,
-                               tw * 0.42), C["jacket"], spec=0.3)
-    cv.part(lambda s, c: rrect(s, c, fx - tw / 2 + 0.3, hip[1] - D["lw"] * 0.45,
-                               tw - 0.6, D["lw"] * 0.8, 1.0), C["belt"], ow=0.7, bevel=1.2)
-    cv.part(lambda s, c: rrect(s, c, fx + tw * 0.1, hip[1] - D["lw"] * 0.55,
-                               D["lw"] * 0.95, D["lw"] * 1.0, 0.6), C["buckle"], ow=0.6,
-            bevel=0.8, spec=0.8)
-    zx = fx + tw * 0.22
-    cv.flat(lambda s: thick(s, mul(C["jacket"], 0.62),
-                            [(zx, top + D["aw"] * 1.6), (zx, hip[1] - D["lw"] * 0.5)],
-                            max(0.45, tw * 0.035)))
-    # scarf wrapped round the neck
-    cv.part(lambda s, c: ellipse(s, c, (fx + 0.6, top + 0.5), tw * 0.5, D["aw"] * 1.05),
-            C["scarf"])
-
-    # ---- the head ----
-    cv.part(lambda s, c: circle(s, c, (hx, hy), r), C["skin"], spec=0.25)
-    cv.part(lambda s, c: poly(s, c, [
-        (hx + r * 0.02, hy - r * 0.52), (hx + r * 0.98, hy - r * 0.46),
-        (hx + r * 0.86, hy - r * 0.14), (hx + r * 0.68, hy - r * 0.3),
-        (hx + r * 0.52, hy - r * 0.1), (hx + r * 0.34, hy - r * 0.28),
-        (hx + r * 0.12, hy - r * 0.12)]), C["hair"], ow=0.7, bevel=2.0)
-
-    def cap(s, c):
-        pts = []
-        for k in range(25):
-            a = math.radians(168 + (356 - 168) * k / 24)   # back, over the top, front
-            pts.append((hx + r * 1.07 * math.cos(a), hy + r * 1.07 * math.sin(a)))
-        pts += [(hx + r * 0.58, hy - r * 0.38), (hx - r * 0.2, hy - r * 0.22)]
-        poly(s, c, pts)
-        rrect(s, c, hx - r * 1.1, hy - r * 0.45, r * 0.72, r * 1.12, r * 0.32)  # ear flap
-    cv.part(cap, C["cap"], spec=0.3)
-
-    def trim(s, c):
-        thick(s, c, [(hx + r * 1.02, hy - r * 0.12), (hx + r * 0.58, hy - r * 0.36),
-                     (hx - r * 0.22, hy - r * 0.2), (hx - r * 0.42, hy - r * 0.02)], r * 0.22)
-        ellipse(s, c, (hx - r * 0.74, hy + r * 0.66), r * 0.4, r * 0.15)
-    cv.part(trim, C["trim"], ow=0.7, bevel=2.5)
-
-    lenses = (((hx + r * 0.05, hy - r * 0.74), r * 0.26), ((hx + r * 0.6, hy - r * 0.64), r * 0.29))
-    cv.part(lambda s, c: thick(s, c, [(hx - r * 1.0, hy - r * 0.32),
-                                      (hx - r * 0.35, hy - r * 0.76), lenses[0][0]],
-                               r * 0.2), C["strap"], ow=0.6, bevel=1.5)
-    for (lc, lr) in lenses:
-        cv.part(lambda s, c, lc=lc, lr=lr: circle(s, c, lc, lr), C["rim"], ow=0.8,
-                spec=0.7)
-        cv.part(lambda s, c, lc=lc, lr=lr: circle(s, c, lc, lr * 0.66), C["lens"],
-                ink=None, spec=0.9, shine=12)
-        cv.flat(lambda s, lc=lc, lr=lr: circle(s, (255, 255, 255),
-                                               (lc[0] - lr * 0.25, lc[1] - lr * 0.25),
-                                               lr * 0.2))
+    # ---- his head ----
+    cv.part(lambda s, c: circle(s, c, (hx, hy), r), C["skin"], spec=0.2, amb=0.62,
+            bevel=r * 0.45)
+    cv.part(lambda s, c: ellipse(s, c, (hx - r * 0.3, hy + r * 0.16), r * 0.15, r * 0.21),
+            C["skin"], ow=0.7)
 
     def face(s):
-        for (ex, ey), rx, ry in (((hx + r * 0.02, hy + r * 0.08), r * 0.19, r * 0.28),
-                                 ((hx + r * 0.52, hy + r * 0.1), r * 0.21, r * 0.3)):
-            ellipse(s, INK, (ex, ey), rx + r * 0.07, ry + r * 0.07)
-            ellipse(s, (255, 255, 255), (ex, ey), rx, ry)
-            circle(s, C["iris"], (ex + r * 0.04, ey + r * 0.05), r * 0.14)
-            circle(s, INK, (ex + r * 0.05, ey + r * 0.06), r * 0.085)
-            circle(s, (255, 255, 255), (ex + r * 0.09, ey - r * 0.03), r * 0.06)
-        for a, b in (((hx - r * 0.16, hy - r * 0.2), (hx + r * 0.16, hy - r * 0.25)),
-                     ((hx + r * 0.34, hy - r * 0.24), (hx + r * 0.72, hy - r * 0.21))):
-            thick(s, C["hair"], [a, b], r * 0.09)
-        if P.get("mouth") == "open":
-            ellipse(s, INK, (hx + r * 0.6, hy + r * 0.52), r * 0.15, r * 0.17)
-            ellipse(s, C["mouth"], (hx + r * 0.6, hy + r * 0.52), r * 0.1, r * 0.12)
-        else:
-            thick(s, C["mouth"], [(hx + r * 0.36, hy + r * 0.46), (hx + r * 0.58, hy + r * 0.56),
-                                  (hx + r * 0.8, hy + r * 0.44)], r * 0.08)
+        # big brown cartoon eyes, a sparkle in each (a white ring round them
+        # read as glasses at this size)
+        for (ex, ey), rx, ry in (((hx + r * 0.08, hy + r * 0.22), r * 0.11, r * 0.17),
+                                 ((hx + r * 0.52, hy + r * 0.23), r * 0.12, r * 0.18)):
+            ellipse(s, INK, (ex, ey), rx + r * 0.03, ry + r * 0.03)
+            ellipse(s, C["iris"], (ex, ey), rx, ry)
+            ellipse(s, mul(C["iris"], 0.55), (ex + r * 0.01, ey + r * 0.03), rx * 0.6, ry * 0.6)
+            circle(s, (255, 255, 255), (ex + r * 0.04, ey - r * 0.07), r * 0.055)
+            circle(s, (255, 255, 255), (ex - r * 0.03, ey + r * 0.07), r * 0.025)
+        # the big grin: teeth on top, a bit of tongue
+        low = 0.92 if P.get("mouth") == "open" else 0.82
+        grin = [(hx + r * 0.18, hy + r * 0.56), (hx + r * 0.74, hy + r * 0.52),
+                (hx + r * 0.66, hy + r * (low - 0.12)), (hx + r * 0.46, hy + r * low),
+                (hx + r * 0.27, hy + r * (low - 0.1))]
+        poly(s, INK, [(x + (x - hx - r * 0.46) * 0.12, y + (y - hy - r * 0.66) * 0.18)
+                      for x, y in grin])
+        poly(s, C["mouth"], grin)
+        ellipse(s, C["tongue"], (hx + r * 0.47, hy + r * (low - 0.08)), r * 0.12, r * 0.06)
+        poly(s, C["teeth"], [(hx + r * 0.21, hy + r * 0.57), (hx + r * 0.71, hy + r * 0.53),
+                             (hx + r * 0.69, hy + r * 0.62), (hx + r * 0.24, hy + r * 0.66)])
     cv.flat(face)
-    cv.soft(lambda s: (circle(s, (*C["blush"], 80), (hx + r * 0.2, hy + r * 0.4), r * 0.15),
-                       circle(s, (*C["blush"], 70), (hx + r * 0.84, hy + r * 0.36), r * 0.1)))
-    cv.part(lambda s, c: ellipse(s, c, (hx + r * 0.98, hy + r * 0.22), r * 0.17, r * 0.15),
+    cv.soft(lambda s: (circle(s, (*C["blush"], 70), (hx - r * 0.06, hy + r * 0.52), r * 0.14),
+                       circle(s, (*C["blush"], 60), (hx + r * 0.82, hy + r * 0.48), r * 0.1)))
+    cv.part(lambda s, c: ellipse(s, c, (hx + r * 0.98, hy + r * 0.36), r * 0.16, r * 0.14),
             C["skin"], ow=0.6)
+
+    def hair(s, c):
+        poly(s, c, [(hx + x * r, hy + y * r) for x, y in HAIR])
+        for x, y, rr in CURLS:
+            circle(s, c, (hx + x * r, hy + y * r), rr * r)
+    cv.part(hair, C["hair"], spec=0.4, shine=16)
+    cv.flat(lambda s: [thick(s, C["hair_lt"], [(hx + x * r, hy + y * r) for x, y in curl],
+                             r * 0.075) for curl in SHINE_CURLS])
+    cv.flat(lambda s: [thick(s, C["hair"], [a, b], r * 0.08) for a, b in
+                       (((hx - r * 0.1, hy - r * 0.02), (hx + r * 0.18, hy - r * 0.04)),
+                        ((hx + r * 0.36, hy - r * 0.04), (hx + r * 0.66, hy - r * 0.01)))])
 
     arm(sh_front, P["arms"][0], 1.0)
     return cv.done()

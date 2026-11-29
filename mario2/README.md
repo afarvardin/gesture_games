@@ -113,8 +113,10 @@ paintings but still use the old pixel enemies.
   too big, shaded as if each shape were a soft dome lit from the top left (a distance
   transform of its outline gives the height), then shrunk down. It is all built once
   and cached; drawing a frame costs about 1 ms.
-- **The hero is our own**: a young explorer in a leather flying cap with goggles, a red
-  scarf, a blue jacket and brown boots, with walk, jump, fall, duck and swim poses.
+- **The hero is Aiden himself**, drawn as a cartoon from a photo: curly brown hair, a big
+  grin, his blue, cream and grey striped jumper, dinosaur pyjamas and blue trainers,
+  with walk, jump, fall, duck and swim poses. Reference photos go in `art/heros/`,
+  which git ignores, so they never reach GitHub.
   The walker you stomp is a grumpy **acorn**, and the plants in the pipes are
   **snapping trap-plants**. Sizes follow the same hitboxes, so nothing about play changed.
 - **Ground** has a grass edge with blades, little flowers and leafy clumps, earth with
