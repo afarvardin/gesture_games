@@ -96,11 +96,10 @@ they never make a sound.
 
 ## The look
 
-This copy of the game is being redrawn to look like Aiden's picture
+This copy of the game is redrawn to look like Aiden's picture
 ([`Gemini_Generated_super_mario_Aiden_imagination.jpeg`](Gemini_Generated_super_mario_Aiden_imagination.jpeg)):
 soft sunlight, a hazy painted distance, rounded shapes that look sculpted, and blurred
-leaves in front. World 1-1 is done first; the other worlds already have their
-paintings but still use the old pixel enemies.
+leaves in front. All eight worlds are done: every level, bonus room and boss arena.
 
 - **Backgrounds are paintings**, one per theme, in
   [`art/backgrounds/`](art/backgrounds/) as `bg_<theme>.png` (or `.jpg`). They were made
@@ -109,10 +108,13 @@ paintings but still use the old pixel enemies.
   joins match and no level runs out of picture. Gemini's sparkle watermark in the
   bottom-right corner is painted out when the picture loads. A missing picture falls
   back to the old code-drawn hills and clouds.
-- **Everything else is drawn in code** by [`hd_art.py`](hd_art.py): drawn four times
-  too big, shaded as if each shape were a soft dome lit from the top left (a distance
-  transform of its outline gives the height), then shrunk down. It is all built once
-  and cached; drawing a frame costs about 1 ms.
+- **Everything else is drawn in code**: tiles, the hero and items by
+  [`hd_art.py`](hd_art.py), the enemies by [`hd_creatures.py`](hd_creatures.py). Each
+  shape is drawn four times too big, shaded as if it were a soft dome lit from the top
+  left (a distance transform of its outline gives the height), then shrunk down. The
+  characters are built when the game starts (about half a second) and each level's
+  tiles while it loads (well under a second), so play never stutters; drawing a frame
+  costs 1 to 4 ms.
 - **The hero is Aiden himself**, drawn as a cartoon from a photo: curly brown hair, a big
   grin, his blue, cream and grey striped jumper, dinosaur pyjamas and blue trainers,
   a red baseball cap with a stitched **A**, and a red superhero cape that flaps as he
@@ -120,11 +122,39 @@ paintings but still use the old pixel enemies.
   jump, fall, duck and swim poses. Other outfits (a football kit, an explorer with a
   backpack) are in `HERO_LOOKS` in `hd_art.py`; `HERO_LOOK` picks one. Reference photos
   go in `art/heros/`, which git ignores, so they never reach GitHub.
-  The walker you stomp is a grumpy **acorn**, and the plants in the pipes are
-  **snapping trap-plants**. Sizes follow the same hitboxes, so nothing about play changed.
-- **Ground** has a grass edge with blades, little flowers and leafy clumps, earth with
-  stones in it that gets darker further down, and it now runs down to the bottom of
-  the screen, so pits are gaps in a cliff.
+- **Every enemy has a look of its own** that fits the painted worlds. Each keeps its job
+  and its hitbox, so nothing about play changed, and the code still calls them by the
+  old names:
+
+  | in the code | looks like |
+  | --- | --- |
+  | goomba | a grumpy **acorn** on little feet |
+  | piranha | a **snapping trap-plant** |
+  | koopa / shell | a **snail**, hiding in its shell when stomped |
+  | para | a snail on **dragonfly wings** (a stomp knocks them off) |
+  | buzzy / shell | an armoured **pill bug** that rolls into a ball |
+  | spiny | a **burr**, a spiky seed case on feet (never stomp it) |
+  | lakitu | a **crow** that drops burrs ahead of you |
+  | hammer | a **squirrel** lobbing acorns (it raises one just before it throws) |
+  | cheep / leaper | a striped **reef fish** / a **flying fish** that arcs as it leaps |
+  | octopus | an **octopus**, arms trailing as it drifts, gathered as it jets |
+  | podoboo | a **magma fish** leaping out of the lava |
+  | bullet | an iron **cannonball** trailing smoke |
+  | skeleton, bat | a skeleton and its heap of bones, a **cinder bat** |
+  | lifts | wooden platforms (stone ones in the castles) |
+
+  The four castle bosses keep their own drawing from before; it already fits.
+- **Ground** has a grass edge with blades, little flowers and leafy clumps (snow, sand or
+  bare rock in the colder, wetter and darker worlds), earth with stones in it that gets
+  darker further down, and it runs down to the bottom of the screen, so pits are gaps
+  in a cliff. The underground's bright cyan became the blue-grey rock of its crystal-cave
+  painting, and underwater the sea is see-through, so the painting shows.
+- **The rest of the scenery**: mushroom platforms are spotted caps on pale stalks (green
+  and orange in the meadows, to match the painting), lava glows, flows and bubbles and
+  runs off the bottom of the screen, bridges are plank decks with rope loops, and there
+  are a twisting beanstalk, a springboard that squashes, glowing ember gems, checkpoint
+  banners that turn from grey to orange when you reach them, a glowing axe, iron cannon
+  towers, and a little castle at the end of a level.
 
 ## Running and options
 

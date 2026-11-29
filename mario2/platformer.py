@@ -48,6 +48,7 @@ import time
 import pygame
 
 import hd_art as HD
+import hd_creatures as HC
 import levels as LV
 import music as MU
 import two_hand_spike as tracker_mod
@@ -1904,6 +1905,7 @@ class Game:
             "bat_down": build_sprite(BAT_DOWN, 4),
         }
         HD.prewarm()                     # the lit character art, built once
+        HC.prewarm()                     # and every enemy's
         self.sky_cache = {}
         self.mk_cache = {}               # boss frames, by (mouth, glow) step
         self.music = MU.Music(enabled=audio)
@@ -1965,6 +1967,7 @@ class Game:
         self.hero.big = keep_power and getattr(self, "hero", None) is not None \
             and self.hero.big
         self.spawn_entities()
+        self.warm_art()                  # before the clock starts, not on frame one
         self.cam_x = 0.0
         self.level_start = time.perf_counter()
         self.return_col = None
@@ -2035,6 +2038,13 @@ class Game:
         self._toast("down the pipe...", now, PIPE_TRAVEL)
         return True
 
+    def warm_art(self):
+        """Build the current level's lit tiles now, during the load, not mid-run."""
+        th = THEMES[self.level.theme]
+        ts = HD.tileset(self.level.theme, th)
+        ts.painted = HD.background(self.level.theme, HEIGHT - HUD_H) is not None
+        HD.warm_level(ts, self.level, HUD_H, HEIGHT)
+
     def finish_pipe(self, now):
         target = self._pipe_target
         if target in ("bonus", "sky"):
@@ -2058,6 +2068,7 @@ class Game:
         self.hero.reset(keep_power=True)
         self.hero.big = keep
         self.spawn_entities(now)
+        self.warm_art()
         self.cam_x = clamp(self.hero.x - WIDTH * 0.42, 0,
                            max(0, self.level.pw - WIDTH))
         self.state = "play"
@@ -3013,6 +3024,7 @@ class Game:
         last = min(self.level.cols, (ox + WIDTH) // TILE + 2)
         ts = HD.tileset(self.level.theme, th)
         ts.painted = HD.background(self.level.theme, HEIGHT - HUD_H) is not None
+        ts.checkpoint = None if self.in_bonus else self.checkpoint
         extras = []                     # leafy clumps, drawn once every tile is down
         HD.draw_below(ts, self.screen, self.level, first, last, ox, HUD_H, HEIGHT)
         for r, row in enumerate(self.level.rows):
@@ -3278,17 +3290,16 @@ class Game:
         s.set_clip(None)
 
     def draw_octopus(self, e, r, ox, now):
+        """Arms trailing while it drifts, gathered to a point while it jets."""
+        spr = HC.octopus(e.oct_state == "pulse" or e.dying > 0)
         if e.dying > 0:
-            spr = self.spr["oct_shut"].copy()
+            spr = spr.copy()
             spr.set_alpha(int(255 * e.dying / 0.25))
-        else:
-            spr = self.spr["oct_shut" if e.oct_state == "pulse" else "oct_open"]
-        if e.oct_state == "drift" and e.dying <= 0:
-            # Tentacles waving, and the eyes follow you.
+        elif e.oct_state == "drift":
             glow = pygame.Surface((56, 52), pygame.SRCALPHA)
             pygame.draw.ellipse(glow, (150, 74, 176, 40), (0, 0, 56, 52))
-            self.screen.blit(glow, (r.x - ox - 12, r.y + HUD_H - 10))
-        self.screen.blit(spr, (r.x - ox, r.y + HUD_H))
+            self.screen.blit(glow, (r.centerx - ox - 28, r.centery + HUD_H - 26))
+        self.screen.blit(spr, (r.centerx - ox - spr.get_width() // 2, r.centery + HUD_H - 16))
 
     def draw_inks(self, ox, now):
         """Over everything, the hero included: ink is for not seeing."""
@@ -3309,18 +3320,22 @@ class Game:
     def draw_skeleton(self, e, r, ox, now):
         """Walking, a heap of bones, or a heap about to stand up (it rattles)."""
         if e.dying > 0 or e.collapsed:
-            spr = self.spr["bones"]
+            spr = HC.bones()
             shake = 0
             if e.collapsed and e.rise_at - now < SKELETON_RATTLE:
                 shake = (-2, 2)[int(now * 24) % 2]
             if e.dying > 0:                      # burned: the heap sinks away
                 spr = spr.copy()
                 spr.set_alpha(int(255 * e.dying / 0.25))
-            self.screen.blit(spr, (r.x - ox + shake, r.bottom + HUD_H - spr.get_height()))
+            self.screen.blit(spr, (r.centerx - ox - spr.get_width() // 2 + shake,
+                                   r.bottom + HUD_H - spr.get_height()))
             return
-        step = "a" if int(e.x / 12) % 2 == 0 else "b"
-        key = f"skel_{step}" + ("_r" if e.vx > 0 else "")
-        self.screen.blit(self.spr[key], (r.x - ox, r.y + HUD_H))
+        sh = HD.shadow(r.w + 4)
+        self.screen.blit(sh, (r.centerx - ox - sh.get_width() // 2,
+                              r.bottom + HUD_H - sh.get_height() // 2 - 1))
+        spr = HC.skeleton(int(e.x / 9), e.vx > 0)
+        self.screen.blit(spr, (r.centerx - ox - spr.get_width() // 2,
+                               r.bottom + HUD_H - spr.get_height()))
 
     def draw_entities(self, ox, now):
         s = self.screen
@@ -3352,62 +3367,50 @@ class Game:
             if e.kind == "octopus":
                 self.draw_octopus(e, r, ox, now)
                 continue
-            if e.kind == "bat" and e.dying <= 0:
-                if e.bat_state == "hang":
-                    spr = self.spr["bat_hang"]
-                else:
-                    rate = 22 if e.bat_state == "wake" else 12   # frantic when waking
-                    spr = self.spr["bat_up" if int(now * rate) % 2 else "bat_down"]
-                jit = (int(now * 30) % 3 - 1) if e.bat_state == "wake" else 0
-                if e.bat_state != "hang":            # an ember glow, so you see it come
-                    glow = pygame.Surface((64, 52), pygame.SRCALPHA)
-                    pygame.draw.ellipse(glow, (255, 120, 50, 55), (0, 0, 64, 52))
-                    s.blit(glow, (r.x - ox - 16, r.y + HUD_H - 14))
-                s.blit(spr, (r.x - ox + jit, r.y + HUD_H))
+            if e.kind == "bat":
+                self.draw_bat(e, r, ox, now)
                 continue
             if e.kind == "goomba":
                 self.draw_acorn(e, r, ox, now)
                 continue
-            if e.dying > 0:
-                pygame.draw.ellipse(s, (150, 80, 40),
-                                    (r.x - ox, r.bottom + HUD_H - 10, r.w, 10))
-                continue
             if e.is_platform:
                 pr = e.platform_rect()
-                pygame.draw.rect(s, (120, 110, 90),
-                                 (pr.x - ox, pr.y + HUD_H, pr.w, pr.h))
-                pygame.draw.rect(s, (60, 55, 45),
-                                 (pr.x - ox, pr.y + HUD_H, pr.w, pr.h), 2)
-                for i in range(0, pr.w, TILE):
-                    pygame.draw.line(s, (200, 190, 150),
-                                     (pr.x - ox + i + 6, pr.y + HUD_H),
-                                     (pr.x - ox + i + 6, pr.y + HUD_H + pr.h))
+                lift = HC.lift(max(1, pr.w // TILE),
+                               stone=HD.STYLE.get(self.level.theme) == "rock")
+                s.blit(lift, (pr.x - ox, pr.y + HUD_H))
                 continue
             if e.kind == "firebar":
-                for i, (px, py) in enumerate(e.firebar_points()):
-                    rr = 9 if i < e.length - 1 else 7
-                    pygame.draw.circle(s, C_FIRE_A, (int(px - ox), int(py + HUD_H)), rr)
-                    pygame.draw.circle(s, C_FIRE_B,
-                                       (int(px - ox), int(py + HUD_H)), max(2, rr - 4))
+                # Light first (it adds up along the bar), then the balls of fire.
+                pts = [(int(px - ox), int(py + HUD_H)) for px, py in e.firebar_points()]
+                for cx, cy in pts:
+                    halo = HD.glow(22, (120, 52, 8))
+                    s.blit(halo, (cx - 22, cy - 22), special_flags=pygame.BLEND_RGB_ADD)
+                for i, (cx, cy) in enumerate(pts):
+                    ball = HD.fireball(9 if i < e.length - 1 else 7)
+                    s.blit(ball, (cx - ball.get_width() // 2, cy - ball.get_height() // 2))
                 continue
             if e.kind == "podoboo":
                 if e.submerged:
                     continue
-                cx, cy = int(e.x - ox), int(e.y + HUD_H - 16)
-                pygame.draw.circle(s, C_LAVA_B, (cx, cy), 13)
-                pygame.draw.circle(s, C_LAVA_A, (cx, cy), 8)
+                cx, cy = r.centerx - ox, r.centery + HUD_H
+                halo = HD.glow(32, (170, 66, 10))
+                s.blit(halo, (cx - 32, cy - 32), special_flags=pygame.BLEND_RGB_ADD)
+                fish = HC.magma_fish(e.vy < 0)
+                s.blit(fish, (cx - fish.get_width() // 2, cy - fish.get_height() // 2))
                 continue
             if e.kind == "cannon":
                 continue                        # drawn as a tile, not a sprite
             if e.kind == "bullet":
-                bx, by = int(e.x - ox), int(e.y + HUD_H - 16)
-                pygame.draw.ellipse(s, (30, 30, 38), (bx - 14, by - 8, 28, 18))
-                pygame.draw.circle(s, (250, 250, 250), (bx + (6 if e.vx > 0 else -6),
-                                                        by - 2), 3)
+                cx, cy = r.centerx - ox, r.centery + HUD_H
+                back = -1 if e.vx > 0 else 1    # smoke streams out behind it
+                for k in range(3):
+                    puff = HC.smoke_puff(170 - k * 55)
+                    s.blit(puff, (cx + back * (15 + k * 11) - 10,
+                                  int(cy - 10 - k * 2 + math.sin(now * 9 + k) * 1.5)))
+                ball = HC.cannonball()
+                s.blit(ball, (cx - ball.get_width() // 2, cy - ball.get_height() // 2))
                 continue
-            key = "shell" if (e.kind in ("koopa", "buzzy") and e.shell) else e.kind
-            spr = self.spr.get(key, self.spr["goomba"])
-            s.blit(spr, (r.x - ox, r.y + HUD_H))
+            self.draw_critter(e, r, ox, now)
 
         for hm in self.hammers:
             hx, hy = int(hm.x - ox), int(hm.y + HUD_H)
@@ -3418,16 +3421,17 @@ class Game:
                 pygame.draw.line(s, (90, 70, 60), (hx - 20, hy + 9),
                                  (hx + 20, hy + 9), 2)
                 continue
-            if hm.flat:
-                pygame.draw.ellipse(s, C_FIRE_A, (hx - 16, hy - 7, 32, 14))
-                pygame.draw.ellipse(s, C_FIRE_B, (hx - 9, hy - 4, 18, 8))
+            if hm.flat:                        # a boss's jet of fire, glowing
+                halo = HD.glow(30, (170, 70, 12))
+                s.blit(halo, (hx - 30, hy - 30), special_flags=pygame.BLEND_RGB_ADD)
+                back = -1 if hm.vx > 0 else 1
+                for k, rr in ((2, 5), (1, 7), (0, 9)):
+                    ball = HD.fireball(rr)
+                    s.blit(ball, (hx + back * k * 9 - ball.get_width() // 2,
+                                  hy - ball.get_height() // 2))
                 continue
-            ang = hm.spin
-            pygame.draw.line(s, (150, 110, 60),
-                             (hx - int(8 * math.cos(ang)), hy - int(8 * math.sin(ang))),
-                             (hx + int(8 * math.cos(ang)), hy + int(8 * math.sin(ang))), 4)
-            pygame.draw.circle(s, (200, 200, 210),
-                               (hx + int(9 * math.cos(ang)), hy + int(9 * math.sin(ang))), 5)
+            nut = HC.nut(hm.spin)               # a squirrel's acorn, spinning
+            s.blit(nut, (hx - nut.get_width() // 2, hy - nut.get_height() // 2))
 
         for f in self.fireballs:
             fx, fy = int(f.x - ox), int(f.y + HUD_H)
@@ -3480,6 +3484,67 @@ class Game:
             k = h.walk_phase * 0.6 / (2 * math.pi)
             return "walk", int(k * HD.WALK_FRAMES) % HD.WALK_FRAMES
         return "idle", 0
+
+    def draw_critter(self, e, r, ox, now):
+        """Snails, pill bugs, burrs, the crow, squirrels and fish (hd_creatures)."""
+        s = self.screen
+        k, right = e.kind, e.vx > 0
+        step = int(abs(e.x) / 7)             # walkers step as they go
+        rolling = abs(e.vx) > 0.1
+        grounded = True
+        if k == "koopa":
+            spr = HC.snail_shell(step if rolling else 0) if e.shell else HC.snail(step, right)
+        elif k == "para":
+            spr, grounded = HC.winged_snail(int(now * 9) % 2, right), False
+        elif k == "buzzy":
+            spr = HC.rolled_bug(step if rolling else 0) if e.shell else HC.pillbug(step, right)
+        elif k == "spiny":
+            spr = HC.burr(step, right)
+        elif k == "lakitu":
+            spr, grounded = HC.crow(int(now * 8) % 3, self.hero.x > e.x), False
+        elif k == "hammer":
+            # It raises the acorn just before each throw: a tell you can learn.
+            spr = HC.squirrel(1 if e.timer - now < 0.45 else 0, self.hero.x > e.x)
+        elif k == "cheep":
+            spr, grounded = HC.reef_fish(int(now * 8) % 3, right), False
+        elif k == "leaper":
+            spr, grounded = HC.flying_fish(int(now * 10) % 2, e.vy), False
+        else:
+            spr = self.spr.get(k, self.spr["goomba"])
+        if e.dying > 0:                      # squashed flat and fading away
+            t = max(0.0, min(1.0, e.dying / 0.25))
+            spr = pygame.transform.smoothscale(
+                spr, (spr.get_width(), max(4, int(spr.get_height() * (0.35 + 0.65 * t)))))
+            spr.set_alpha(int(255 * t))
+        elif grounded:
+            sh = HD.shadow(r.w + 6)
+            s.blit(sh, (r.centerx - ox - sh.get_width() // 2,
+                        r.bottom + HUD_H - sh.get_height() // 2 - 1))
+        y = (r.bottom + HUD_H - spr.get_height() if grounded
+             else r.centery + HUD_H - spr.get_height() // 2)
+        s.blit(spr, (r.centerx - ox - spr.get_width() // 2, y))
+
+    def draw_bat(self, e, r, ox, now):
+        """A cinder bat: hanging, waking (frantic), or swooping with an ember glow."""
+        s = self.screen
+        if e.bat_state == "hang":
+            spr = HC.bat("hang")
+        else:
+            rate = 22 if e.bat_state == "wake" else 12   # frantic when waking
+            spr = HC.bat("up" if int(now * rate) % 2 else "down")
+        jit = (int(now * 30) % 3 - 1) if e.bat_state == "wake" else 0
+        if e.dying > 0:
+            spr = spr.copy()
+            spr.set_alpha(int(255 * max(0.0, e.dying) / 0.25))
+        elif e.bat_state != "hang":              # an ember glow, so you see it come
+            halo = HD.glow(30, (110, 44, 10))
+            s.blit(halo, (r.centerx - ox - 30, r.centery + HUD_H - 30),
+                   special_flags=pygame.BLEND_RGB_ADD)
+        if e.bat_state == "hang":
+            s.blit(spr, (r.centerx - ox - spr.get_width() // 2 + jit, r.y + HUD_H - 6))
+        else:
+            s.blit(spr, (r.centerx - ox - spr.get_width() // 2 + jit,
+                         r.centery + HUD_H - spr.get_height() // 2))
 
     def draw_acorn(self, e, r, ox, now):
         """The stompable walker: a grumpy acorn. Flattened when stomped."""

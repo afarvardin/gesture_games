@@ -957,6 +957,22 @@ STYLE = {LV.THEME_OVERWORLD: "grass", LV.THEME_NIGHT: "grass", LV.THEME_AUTUMN: 
 TEX_W, TEX_H = 640, 320                   # the dirt repeats every 16 x 8 tiles
 STRIP_TOP = 14                            # grass blades rise this far above a tile
 PIPES = (LV.PIPE, LV.PIPE_IN, LV.EXIT)
+STALK_COL = (236, 224, 200)
+# Mushroom-platform caps, by theme: the overworld alternates green and orange
+# like the giant mushrooms in its painting.
+CAP_COLS = {LV.THEME_OVERWORLD: ((92, 174, 88), (230, 142, 72)),
+            LV.THEME_NIGHT: ((98, 114, 198), (152, 98, 192)),
+            LV.THEME_AUTUMN: ((200, 98, 52), (226, 152, 62)),
+            LV.THEME_HARVEST: ((166, 72, 60), (200, 112, 52)),
+            LV.THEME_HIGHLANDS: ((124, 172, 216),),
+            LV.THEME_AURORA: ((98, 152, 212), (152, 112, 202)),
+            LV.THEME_STORM: ((114, 146, 98),)}
+# Palette tweaks for the lit tiles only (the game's THEMES stay as they are for
+# the fallback drawing): the underground's bright cyan becomes the blue-grey rock
+# of its crystal-cave painting.
+THEME_TWEAKS = {LV.THEME_UNDERGROUND: dict(ground=(60, 78, 106), ground_top=(108, 138, 174),
+                                           brick=(72, 102, 142), brick_line=(38, 54, 80),
+                                           stone=(128, 152, 180))}
 C_PIPE = (40, 176, 84)
 
 
@@ -990,6 +1006,7 @@ class TileSet:
         self.cache = {}
         self._dirt = self._strip = None
         self.painted = False            # set by the game when there is a painting
+        self.checkpoint = None          # and the column of the banner reached
 
     def soil(self):
         """The earth colour. Under grass it is pulled a little towards a cool
@@ -1408,6 +1425,193 @@ class TileSet:
             self.cache["castle"] = cv.done()
         return self.cache["castle"]
 
+    # ---------- mushroom platforms ----------
+    def mushroom_cap(self, n, variant):
+        """A whole platform's cap, n tiles wide plus 8 px of rim each side: a
+        flat top to stand on, a rounded rim, cream gills underneath, spots."""
+        key = ("cap", n, variant)
+        if key not in self.cache:
+            cols = CAP_COLS.get(self.name, ((176, 124, 92),))
+            col = cols[variant % len(cols)]
+            w = n * TILE + 16
+            cv = Canvas(w, TILE)
+            cv.part(lambda s, c: ellipse(s, c, (w / 2, 27), w / 2 - 9, 7), (238, 222, 192),
+                    bevel=2.5, spec=0.2)
+            cv.part(lambda s, c: rrect(s, c, 1, 0.5, w - 2, 27, 13), col, bevel=9, spec=0.45)
+            rng = random.Random(_hash(self.name, "cap", n, variant))
+            spots = []
+            for i in range(n * 2 + 2):
+                for _ in range(12):
+                    x, y, rr = rng.uniform(9, w - 9), rng.uniform(6, 20), rng.uniform(2.4, 4.6)
+                    if all((x - a) ** 2 + (y - b) ** 2 > (rr + q + 2) ** 2 for a, b, q in spots):
+                        spots.append((x, y, rr))
+                        break
+            cream = (252, 246, 228) if self.style != "snow" else (255, 255, 255)
+            cv.part(lambda s, c: [ellipse(s, c, (x, y), rr, rr * 0.8) for x, y, rr in spots],
+                    cream, ink=None, bevel=1.5, amb=0.72)
+            self.cache[key] = cv.done()
+        return self.cache[key]
+
+    def stalk(self, top, bottom):
+        key = ("stalk", top, bottom)
+        if key not in self.cache:
+            stem = _cyl(20, TILE, STALK_COL, spec=0.25)
+            ink = np.array(mul(STALK_COL, 0.45), np.uint8)
+            stem[:1], stem[-1:] = ink, ink
+            surf = pygame.Surface((TILE, TILE), pygame.SRCALPHA)
+            surf.blit(_surf(stem, np.full((20, TILE), 255, np.uint8)), (10, 0))
+            if top or bottom:
+                cv = Canvas(TILE, TILE)
+                if top:                    # the ring under the cap
+                    cv.part(lambda s, c: ellipse(s, c, (20, 7), 13, 3.6), mix(STALK_COL, (255, 255, 255), 0.25),
+                            ow=0.7, bevel=1.5)
+                if bottom:                 # a flared foot
+                    cv.part(lambda s, c: ellipse(s, c, (20, 37), 14, 5), STALK_COL, ow=0.7,
+                            bevel=2.5)
+                surf.blit(cv.done(), (0, 0))
+            self.cache[key] = _fin(surf)
+        return self.cache[key]
+
+    # ---------- lava ----------
+    def lava(self):
+        """(surface strip, body strip, glow): 360 px wide so any 40 px window
+        of the first 320 is seamless, scrolled to make the lava flow."""
+        if "lava" not in self.cache:
+            W, H = 320, TILE
+            rng = np.random.default_rng(_hash(self.name, "lava"))
+            n = 0.6 * _tile_noise(rng, 10, 3, W, H) + 0.4 * _tile_noise(rng, 32, 6, W, H)
+            y = np.arange(H, dtype=np.float32)[None, :] / H
+            hot, mid, deep = (np.array(c, np.float32) for c in ((255, 196, 70), (246, 96, 24),
+                                                                (150, 24, 10)))
+            t = np.clip(y * 0.9 + (n - 0.5) * 0.6, 0, 1)[..., None]
+            body = np.where(t < 0.5, hot * (1 - t * 2) + mid * (t * 2),
+                            mid * (2 - t * 2) + deep * (t * 2 - 1))
+            crust = (n > 0.66)[..., None]
+            body = np.where(crust, body * 0.55, body)
+            body = np.clip(body, 0, 255).astype(np.uint8)
+            body = np.concatenate([body, body[:40]], axis=0)
+            body_s = _fin(_surf(body, np.full(body.shape[:2], 255, np.uint8)), alpha=False)
+            surf_rgb = body.copy()
+            wave = 3 + 1.6 * np.sin(np.arange(W + 40) * 2 * np.pi * 8 / W)
+            a = np.full(surf_rgb.shape[:2], 255, np.uint8)
+            for x in range(W + 40):
+                top = int(wave[x])
+                a[x, :top] = 0
+                surf_rgb[x, top:top + 3] = (255, 236, 150)
+                surf_rgb[x, top + 3:top + 6] = (255, 190, 80)
+            surf_s = _fin(_surf(surf_rgb, a))
+            g = np.zeros((TILE, 28, 3), np.float32)
+            fall = (np.arange(28, dtype=np.float32)[None, :] / 27.0) ** 2
+            g[:] = (np.array((150, 60, 10), np.float32)[None, None, :] * fall[..., None])
+            glow_s = pygame.Surface((TILE, 28))
+            pygame.surfarray.blit_array(glow_s, g.astype(np.uint8))
+            self.cache["lava"] = (surf_s, body_s, _fin(glow_s, alpha=False))
+        return self.cache["lava"]
+
+    # ---------- bridges ----------
+    def bridge(self, c):
+        key = ("bridge", c % 2)
+        if key not in self.cache:
+            if "bridgepair" not in self.cache:
+                rng = random.Random(_hash(self.name, "bridge"))
+                cv = Canvas(120, TILE)
+                wood = (176, 116, 60)
+                for k in range(12):
+                    x = k * 10
+                    cv.part(lambda s, col, x=x: rrect(s, col, x + 0.6, 0.5, 8.8, 11, 1.5),
+                            mul(wood, rng.uniform(0.9, 1.08)), ink=mul(wood, 0.42), ow=0.6,
+                            bevel=2, spec=0.25)
+                cv.part(lambda s, col: rrect(s, col, 0, 11, 120, 3.5, 1), mul(wood, 0.62),
+                        ink=None, bevel=1)
+                cv.flat(lambda s: [circle(s, (64, 50, 40), (k * 10 + 5, 3), 0.7) for k in range(12)])
+
+                def ropes(s):
+                    for x0 in (0, 40, 80):
+                        pts = [(x0 + t * 4, 15 + 7 * math.sin(math.pi * t / 10)) for t in range(11)]
+                        thick(s, (150, 120, 80), pts, 1.1)
+                cv.flat(ropes)
+                self.cache["bridgepair"] = cv.done().subsurface((20, 0, 80, TILE)).copy()
+            self.cache[key] = self.cache["bridgepair"].subsurface(((c % 2) * 40, 0, 40, TILE))
+        return self.cache[key]
+
+    # ---------- beanstalk, springboard, gems, checkpoints, axe, cannons ----------
+    def vine(self):
+        if "vine" not in self.cache:
+            H = 158
+            cv = Canvas(TILE, H)
+            green = (76, 168, 76)
+            stems = [[(20 + 6 * math.sin(y * 0.09 + ph), y) for y in range(H, 2, -4)]
+                     for ph in (0.0, math.pi)]
+            cv.part(lambda s, c: thick(s, c, stems[1], 3.0), mul(green, 0.78), spec=0.3)
+            cv.part(lambda s, c: thick(s, c, stems[0], 3.4), green, spec=0.3)
+            for k, y in enumerate(range(H - 14, 10, -18)):
+                side = 1 if k % 2 else -1
+                x = 20 + 6 * math.sin(y * 0.09)
+                cv.part(lambda s, c, x=x, y=y, side=side: ellipse(s, c, (x + side * 7, y - 2), 6.5, 3.6,
+                                                                  -0.5 * side),
+                        mix(green, (180, 240, 120), 0.2), ow=0.8, spec=0.3)
+            self.cache["vine"] = cv.done()
+        return self.cache["vine"]
+
+    def spring(self, squashed):
+        key = ("spring", squashed)
+        if key not in self.cache:
+            cv = Canvas(TILE, TILE)
+            top = 10 + (8 if squashed else 0)
+            cv.part(lambda s, c: rrect(s, c, 4, 32, 32, 8, 2), (76, 80, 96), ow=0.8, bevel=2)
+            for k in range(4):
+                yy = top + 8 + k * (32 - top - 8) / 4
+                cv.part(lambda s, c, yy=yy: ellipse(s, c, (20, yy + 2), 11, 2.4), (206, 212, 226),
+                        ink=(90, 96, 110), ow=0.6, bevel=1, spec=0.8)
+            cv.part(lambda s, c: rrect(s, c, 2, top, 36, 8, 3), (232, 70, 60), ow=0.9, bevel=2.5,
+                    spec=0.5)
+            cv.flat(lambda s: thick(s, (255, 226, 220), [(7, top + 2.5), (33, top + 2.5)], 1.0))
+            self.cache[key] = cv.done()
+        return self.cache[key]
+
+    def gem(self):
+        if "gem" not in self.cache:
+            cv = Canvas(26, 30)
+            cv.part(lambda s, c: poly(s, c, [(13, 2), (24, 11), (13, 28), (2, 11)]), (222, 36, 50),
+                    ink=(110, 10, 22), ow=0.9, bevel=2.5, spec=0.9, shine=10)
+            cv.part(lambda s, c: poly(s, c, [(13, 2), (24, 11), (13, 13), (2, 11)]), (255, 116, 116),
+                    ink=None, bevel=1.5, spec=0.6)
+            cv.part(lambda s, c: poly(s, c, [(2, 11), (13, 13), (13, 28)]), (172, 20, 36),
+                    ink=None, bevel=1.0)
+            cv.flat(lambda s: thick(s, (255, 240, 240), [(8, 7), (11, 5)], 1.0))
+            self.cache["gem"] = cv.done()
+        return self.cache["gem"]
+
+    def axe(self):
+        if "axe" not in self.cache:
+            cv = Canvas(40, 44)
+            cv.part(lambda s, c: capsule(s, c, (25, 41), (18, 6), 2.2), (156, 104, 58), spec=0.3)
+            cv.part(lambda s, c: poly(s, c, [(19, 4), (8, 1), (2, 10), (3, 19), (8, 25), (19, 17)]),
+                    (204, 214, 228), ink=(70, 76, 90), ow=0.9, bevel=3, spec=0.9, shine=12)
+            cv.flat(lambda s: thick(s, (255, 255, 255), [(5, 9), (4, 15), (6, 20)], 0.9))
+            cv.part(lambda s, c: circle(s, c, (19, 10), 2.4), (120, 120, 132), ow=0.6, spec=0.7)
+            self.cache["axe"] = cv.done()
+        return self.cache["axe"]
+
+    def cannon(self, top):
+        key = ("cannon", top)
+        if key not in self.cache:
+            cv = Canvas(TILE, TILE)
+            iron, bronze = (60, 62, 76), (204, 156, 72)
+            if top:
+                cv.part(lambda s, c: rrect(s, c, 2, 3, 36, 37, 5), iron, ow=0.9, bevel=4, spec=0.5)
+                cv.part(lambda s, c: circle(s, c, (20, 18), 11.5), bronze, ow=0.9, spec=0.8)
+                cv.part(lambda s, c: circle(s, c, (20, 18), 7.5), (18, 18, 22), ink=None, amb=0.9)
+                cv.flat(lambda s: [circle(s, mul(bronze, 0.9), (x, 35), 1.3) for x in (8, 20, 32)])
+            else:
+                cv.part(lambda s, c: rrect(s, c, 4, 0, 32, 40, 1.5), mul(iron, 0.9), ow=0.9, bevel=4,
+                        spec=0.4)
+                for yy in (6, 32):
+                    cv.part(lambda s, c, yy=yy: rrect(s, c, 3, yy - 2, 34, 4, 1), bronze, ow=0.6,
+                            bevel=1, spec=0.7)
+            self.cache[key] = cv.done()
+        return self.cache[key]
+
     # ---------- the blurred leaves in front of everything ----------
     def foreground(self):
         if "fg" in self.cache:
@@ -1473,7 +1677,7 @@ _TILESETS = {}
 def tileset(name, th):
     ts = _TILESETS.get(name)
     if ts is None:
-        ts = _TILESETS[name] = TileSet(name, th)
+        ts = _TILESETS[name] = TileSet(name, dict(th, **THEME_TWEAKS.get(name, {})))
     return ts
 
 
@@ -1505,8 +1709,75 @@ def draw_tile(ts, s, level, ch, x, y, c, r, now, extras):
         _ground(ts, s, level, x, y, c, r, extras)
     elif ch == LV.BRICK:
         s.blit(ts.brick(c), (x, y))
+    elif ch == LV.STONE and _cap_run(level, c, r):
+        s0, s1 = _cap_run(level, c, r)
+        n, k = s1 - s0 + 1, c - s0
+        cap = ts.mushroom_cap(n, _hash(s0, r) % 2)
+        ax, w = k * TILE + 8, TILE
+        if k == 0:
+            ax, w = 0, w + 8
+        if k == n - 1:
+            w += 8
+        s.blit(cap, (x - (8 if k == 0 else 0), y), (ax, 0, w, TILE))
     elif ch == LV.STONE:
         s.blit(ts.stone(c, r), (x, y))
+    elif ch == LV.STALK:
+        s.blit(ts.stalk(level.tile_at(c, r - 1) != LV.STALK,
+                        level.tile_at(c, r + 1) != LV.STALK), (x, y))
+    elif ch == LV.LAVA:
+        surf, body, glow_strip = ts.lava()
+        if level.tile_at(c, r - 1) != LV.LAVA:
+            off = int(c * TILE + now * 14) % 320
+            wob = int(math.sin(now * 3 + c * 0.6) * 2)
+            s.blit(body, (x, y + 6), (off, 6, TILE, TILE - 6))
+            s.blit(surf, (x, y + wob), (off, 0, TILE, TILE))
+            s.blit(glow_strip, (x, y - 28 + wob), special_flags=pygame.BLEND_RGB_ADD)
+            h = _hash("bubble", c, int(now * 1.3))
+            if h % 4 == 0:                     # a bubble swells and pops
+                t = (now * 1.3) % 1.0
+                bx = x + 8 + (h >> 4) % 24
+                pygame.draw.circle(s, (255, 214, 110), (bx, y + 8 + wob), int(2 + 4 * t), 2)
+        else:
+            off = int(c * TILE + now * 8) % 320
+            s.blit(body, (x, y), (off, 0, TILE, TILE))
+    elif ch == LV.BRIDGE:
+        s.blit(ts.bridge(c), (x, y))
+    elif ch == LV.VINE:
+        spr = ts.vine()
+        s.blit(spr, (x, y + TILE - spr.get_height()))
+    elif ch == LV.SPRING:
+        s.blit(ts.spring((c, r) in level.bumps), (x, y))
+    elif ch == LV.GEM:
+        bob = math.sin(now * 3 + c) * 3
+        halo = glow(24, (150, 40, 20) if int(now * 2 + c) % 2 else (120, 30, 16))
+        s.blit(halo, (x + 20 - 24, int(y + 20 + bob - 24)), special_flags=pygame.BLEND_RGB_ADD)
+        spr = ts.gem()
+        s.blit(spr, (x + 20 - spr.get_width() // 2, int(y + 20 + bob - spr.get_height() / 2)))
+        if int(now * 2 + c) % 3 == 0:          # a glint
+            gx, gy = x + 14, int(y + 12 + bob)
+            pygame.draw.line(s, (255, 255, 230), (gx - 4, gy), (gx + 4, gy))
+            pygame.draw.line(s, (255, 255, 230), (gx, gy - 4), (gx, gy + 4))
+    elif ch == LV.CHECK:
+        taken = ts.checkpoint is not None and c <= ts.checkpoint
+        seg, ball = ts.pole()
+        for k, h in enumerate((TILE, TILE, TILE - 14)):   # from 72 px up down to the base
+            s.blit(seg, (x + TILE // 2 - 3, y - 2 * TILE + 8 + k * TILE), (0, 0, 6, h))
+        s.blit(ball, (x + TILE // 2 - 8, y - 2 * TILE - 2))
+        pygame.draw.rect(s, (70, 70, 84), (x + 10, y + TILE - 6, 20, 6), border_radius=2)
+        if taken:
+            halo = glow(36, (120, 60, 10))
+            s.blit(halo, (x + 34 - 36, y - 2 * TILE + 26 - 36), special_flags=pygame.BLEND_RGB_ADD)
+        _flag(s, x + TILE // 2 + 3, y - 2 * TILE + 10, now + c,
+              (255, 156, 56) if taken else (132, 146, 176),
+              (226, 118, 30) if taken else (104, 116, 144),
+              (255, 255, 255) if taken else (220, 228, 240))
+    elif ch == LV.AXE:
+        pulse = 0.5 + 0.5 * math.sin(now * 3)
+        halo = glow(30, (int(60 + 50 * pulse), int(46 + 36 * pulse), 6))
+        s.blit(halo, (x + 20 - 30, y + 18 - 30), special_flags=pygame.BLEND_RGB_ADD)
+        s.blit(ts.axe(), (x, y - 4))
+    elif ch == LV.CANNON:
+        s.blit(ts.cannon(level.tile_at(c, r - 1) != LV.CANNON), (x, y))
     elif ch in LV.QBLOCKS:
         s.blit(ts.qblock(), (x, y))
         t = (now * 0.9 + c * 0.37) % 2.4         # a glint sweeps across now and then
@@ -1551,7 +1822,7 @@ def draw_tile(ts, s, level, ch, x, y, c, r, now, extras):
     return True
 
 
-def _flag(s, px, py, now):
+def _flag(s, px, py, now, cloth=(250, 244, 232), shade=(226, 218, 204), emblem=None):
     """A pennant with a forked tail, waving."""
     n = 10
     top, bot = [], []
@@ -1563,16 +1834,33 @@ def _flag(s, px, py, now):
     tip = (px + 34, py + 16 + math.sin(now * 4.2 - 3.9) * 2.6)
     pts = top + [tip] + bot[::-1]
     ipts = [(int(round(a)), int(round(b))) for a, b in pts]
-    gfx.filled_polygon(s, ipts, (250, 244, 232))
+    gfx.filled_polygon(s, ipts, cloth)
     lower = [(int(round(a)), int(round(b))) for a, b in
              [((p[0] + q[0]) / 2, (p[1] + q[1]) / 2) for p, q in zip(top, bot)] + [tip] + bot[::-1]]
-    gfx.filled_polygon(s, lower, (226, 218, 204))
-    gfx.aapolygon(s, ipts, (120, 110, 100))
+    gfx.filled_polygon(s, lower, shade)
+    gfx.aapolygon(s, ipts, mul(shade, 0.5))
     cx, cy = px + 14, py + 16 + math.sin(now * 4.2 - 1.6) * 1.0
+    if emblem is not None:                 # a checkpoint: a plain round badge
+        gfx.filled_circle(s, int(cx), int(cy), 5, emblem)
+        gfx.aacircle(s, int(cx), int(cy), 5, mul(shade, 0.6))
+        return
     gfx.filled_circle(s, int(cx), int(cy), 6, (64, 168, 84))
     gfx.aacircle(s, int(cx), int(cy), 6, (30, 100, 50))
     gfx.filled_polygon(s, [(int(cx - 3), int(cy + 2)), (int(cx), int(cy - 4)), (int(cx + 3), int(cy + 2))],
                        (220, 250, 210))
+
+
+def _cap_run(level, c, r):
+    """(first, last) column of the stone run this tile is in, if that run is a
+    mushroom platform (a stalk stands under it), else None."""
+    s0 = s1 = c
+    while level.tile_at(s0 - 1, r) == LV.STONE:
+        s0 -= 1
+    while level.tile_at(s1 + 1, r) == LV.STONE:
+        s1 += 1
+    if any(level.tile_at(x, r + 1) == LV.STALK for x in range(s0, s1 + 1)):
+        return s0, s1
+    return None
 
 
 def _depth(level, c, r):
@@ -1614,10 +1902,28 @@ def draw_below(ts, s, level, first, last, ox, top_y, screen_h):
     r = rows
     while y < screen_h:
         for c in range(first, last):
-            if level.tile_at(c, rows - 1) == LV.GROUND:
+            bottom = level.tile_at(c, rows - 1)
+            if bottom == LV.GROUND:
                 _ground(ts, s, level, c * TILE - ox, y, c, r, None, below=True)
+            elif bottom == LV.LAVA:             # a lava pit runs down off the screen
+                body = ts.lava()[1]
+                s.blit(body, (c * TILE - ox, y), (int(c * TILE + y * 3) % 320, 0, TILE, TILE))
         y += TILE
         r += 1
+
+
+def warm_level(ts, level, top, screen_h):
+    """Build everything a level's tiles need up front, while it loads, so the
+    first frame (or the first cannon, cap or lava pit) never stutters: draw
+    every tile once onto a scratch surface, and load the painting."""
+    background(ts.name, screen_h - top)
+    ts.foreground()
+    scratch = pygame.Surface((TILE * 4, TILE * 6), pygame.SRCALPHA)
+    for r, row in enumerate(level.rows):
+        for c, ch in enumerate(row):
+            if ch != LV.EMPTY:
+                draw_tile(ts, scratch, level, ch, TILE, TILE * 4, c, r, 0.0, [])
+    draw_below(ts, scratch, level, 0, level.cols, 0, -len(level.rows) * TILE, TILE * 2)
 
 
 def draw_foreground(ts, s, ox, screen_h):
