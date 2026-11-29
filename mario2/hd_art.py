@@ -1,0 +1,1467 @@
+"""Painted backgrounds and lit, film-style art for the platformer.
+
+Aiden's picture (Gemini_Generated_super_mario_Aiden_imagination.jpeg) set the
+target: soft sunlight, a hazy painted distance, rounded shapes that look sculpted,
+leaves everywhere and a blurred foreground. This module is how a 2D pygame game
+gets close to that:
+
+* Backgrounds are paintings (art/backgrounds/bg_<theme>.png, made in Gemini from
+  art/GEMINI_PROMPTS.md), scrolled slowly behind the level and mirrored end to end
+  so they never run out.
+* Everything else is drawn here in code, SS times too big, and lit: a shape's
+  silhouette is "inflated" into a soft dome (a distance transform gives its height)
+  and shaded from a light at the top left, then shrunk back down. That is what
+  gives the clay-like 3D look and the clean edges.
+* All of it is drawn once and cached. The game only blits.
+
+Nothing here touches gameplay: sizes on screen follow the hitboxes in
+platformer.py, and platformer.py falls back to its plain drawing for anything this
+module does not cover (or when a picture is missing).
+"""
+import math
+import os
+import random
+import zlib
+
+import numpy as np
+import pygame
+import pygame.gfxdraw as gfx
+
+import levels as LV
+
+try:
+    import cv2
+except ImportError:                       # the hand tracker needs cv2, so it is
+    cv2 = None                            # always there in practice
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BG_DIR = os.path.join(HERE, "art", "backgrounds")
+SS = 4                                    # every sprite is drawn 4x, then smoothed
+TILE = 40
+INK = (40, 28, 32)                        # outline colour
+WHITE = (255, 255, 255, 255)
+BG_PARALLAX = 0.16                        # the painting moves this much per px of camera
+FG_PARALLAX = 1.35                        # and the blurred leaves in front, this much
+
+
+def _norm(v):
+    n = math.sqrt(sum(c * c for c in v))
+    return tuple(c / n for c in v)
+
+
+LIGHT = _norm((-0.5, -0.75, 0.8))         # from the top left, towards the viewer
+HALF = _norm((LIGHT[0], LIGHT[1], LIGHT[2] + 1.0))
+
+
+def mix(a, b, t):
+    return tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))
+
+
+def mul(c, k):
+    return tuple(max(0, min(255, int(round(v * k)))) for v in c[:3])
+
+
+def _hash(*args):
+    return zlib.crc32(repr(args).encode()) & 0xFFFFFFFF
+
+
+def _fin(surf, alpha=True):
+    """Convert for fast blitting once there is a display (never in a bare test)."""
+    if pygame.display.get_surface() is None:
+        return surf.copy()
+    return surf.convert_alpha() if alpha else surf.convert()
+
+
+# ==========================================
+# LIGHTING
+# ==========================================
+def _lit_rgb(alpha, base, bevel=None, amb=0.45, spec=0.35, shine=24.0):
+    """Colour a silhouette as a rounded, lit solid.
+
+    alpha is a (w, h) mask. Its distance-to-edge, pushed through a quarter circle,
+    is a height field: a dome for a full bevel, a pillow with a flat top for a
+    small one. Normals from that height, a light at the top left and a little
+    specular give the shading. The flat top keeps exactly the base colour, so the
+    colours chosen in this file are the colours you see."""
+    m = (alpha > 0).astype(np.uint8)
+    if cv2 is not None:
+        d = cv2.distanceTransform(m, cv2.DIST_L2, 5)
+    else:
+        d = m.astype(np.float32) * 3.0
+    r = float(bevel) if bevel else max(1.0, float(d.max()))
+    t = np.clip(d / r, 0.0, 1.0)
+    h = np.sqrt(1.0 - (1.0 - t) ** 2) * r
+    gx, gy = np.gradient(h)
+    inv = 1.0 / np.sqrt(gx * gx + gy * gy + 1.0)
+    nx, ny, nz = -gx * inv, -gy * inv, inv
+    diff = np.clip(nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2], 0.0, 1.0)
+    flat = amb + (1.0 - amb) * LIGHT[2]
+    k = (amb + (1.0 - amb) * diff) / flat
+    sp = np.clip(nx * HALF[0] + ny * HALF[1] + nz * HALF[2], 0.0, 1.0) ** shine * spec
+    sp_flat = HALF[2] ** shine * spec
+    out = np.empty(alpha.shape + (3,), np.float32)
+    for i in range(3):
+        out[..., i] = base[i] * k + 255.0 * (sp - sp_flat)
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def _surf(rgb, alpha):
+    w, h = alpha.shape
+    s = pygame.Surface((w, h), pygame.SRCALPHA)
+    px = pygame.surfarray.pixels3d(s)
+    px[...] = rgb
+    del px
+    pa = pygame.surfarray.pixels_alpha(s)
+    pa[...] = alpha
+    del pa
+    return s
+
+
+# ---------- drawing in design px onto an SS canvas ----------
+def _p(pt):
+    return (pt[0] * SS, pt[1] * SS)
+
+
+def circle(s, col, c, r):
+    pygame.draw.circle(s, col, _p(c), max(1.0, r * SS))
+
+
+def _ell_pts(c, rx, ry, ang=0.0, n=40, k=1.0):
+    ca, sa = math.cos(ang), math.sin(ang)
+    pts = []
+    for i in range(n):
+        t = 2 * math.pi * i / n
+        ex, ey = rx * math.cos(t), ry * math.sin(t)
+        pts.append(((c[0] + ex * ca - ey * sa) * k, (c[1] + ex * sa + ey * ca) * k))
+    return pts
+
+
+def ellipse(s, col, c, rx, ry, ang=0.0):
+    pygame.draw.polygon(s, col, _ell_pts(c, rx, ry, ang, k=SS))
+
+
+def poly(s, col, pts):
+    pygame.draw.polygon(s, col, [_p(p) for p in pts])
+
+
+def capsule(s, col, a, b, r):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    ln = math.hypot(dx, dy) or 1e-6
+    nx, ny = -dy / ln * r, dx / ln * r
+    poly(s, col, [(a[0] + nx, a[1] + ny), (b[0] + nx, b[1] + ny),
+                  (b[0] - nx, b[1] - ny), (a[0] - nx, a[1] - ny)])
+    circle(s, col, a, r)
+    circle(s, col, b, r)
+
+
+def thick(s, col, pts, w):
+    for a, b in zip(pts, pts[1:]):
+        capsule(s, col, a, b, w / 2)
+
+
+def rrect(s, col, x, y, w, h, rad):
+    pygame.draw.rect(s, col, pygame.Rect(round(x * SS), round(y * SS),
+                                         round(w * SS), round(h * SS)),
+                     border_radius=max(0, int(rad * SS)))
+
+
+class Canvas:
+    """A sprite drawn at SS times its size, in design px, then smoothed down."""
+
+    def __init__(self, w, h):
+        self.w, self.h = int(w), int(h)
+        self.surf = pygame.Surface((self.w * SS, self.h * SS), pygame.SRCALPHA)
+        self._mask = pygame.Surface(self.surf.get_size(), pygame.SRCALPHA)
+
+    def part(self, draw, base, ink=INK, ow=1.0, bevel=None, amb=0.45, spec=0.35,
+             shine=24.0, alpha=255):
+        """One lit shape. draw(mask, colour) paints its silhouette; it gets an
+        outline of ow design px (none if ink is None) and is shaded as a dome."""
+        mk = self._mask
+        mk.fill((0, 0, 0, 0))
+        draw(mk, WHITE)
+        a = pygame.surfarray.array_alpha(mk)
+        cols = np.nonzero(a.any(axis=1))[0]
+        if not len(cols):
+            return
+        rows = np.nonzero(a.any(axis=0))[0]
+        pad = int(math.ceil(ow * SS)) + 2
+        x0, x1 = max(0, cols[0] - pad), min(a.shape[0], cols[-1] + pad + 1)
+        y0, y1 = max(0, rows[0] - pad), min(a.shape[1], rows[-1] + pad + 1)
+        crop = np.ascontiguousarray(a[x0:x1, y0:y1])
+        if ink is not None and ow > 0 and cv2 is not None:
+            k = max(1, int(round(ow * SS)))
+            ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1))
+            grown = cv2.dilate(crop, ker)
+            if alpha < 255:
+                grown = (grown.astype(np.uint16) * alpha // 255).astype(np.uint8)
+            self.surf.blit(_surf(np.array(ink[:3], np.uint8), grown), (x0, y0))
+        rgb = _lit_rgb(crop, base, bevel * SS if bevel else None, amb, spec, shine)
+        if alpha < 255:
+            crop = (crop.astype(np.uint16) * alpha // 255).astype(np.uint8)
+        self.surf.blit(_surf(rgb, crop), (x0, y0))
+
+    def flat(self, draw):
+        """Details painted straight on (draw(surface) in design px helpers)."""
+        draw(self.surf)
+
+    def soft(self, draw):
+        """Translucent details: painted on a layer, then blended."""
+        layer = pygame.Surface(self.surf.get_size(), pygame.SRCALPHA)
+        draw(layer)
+        self.surf.blit(layer, (0, 0))
+
+    def done(self):
+        return _fin(pygame.transform.smoothscale(self.surf, (self.w, self.h)))
+
+
+# ==========================================
+# BACKGROUNDS (the Gemini paintings)
+# ==========================================
+_BG = {}
+
+
+def _unmark(img):
+    """Paint out the small sparkle Gemini stamps in the bottom-right corner."""
+    if cv2 is None:
+        return img
+    h, w = img.shape[:2]
+    mask = np.zeros((h, w), np.uint8)
+    mask[int(h * 0.87):int(h * 0.992), int(w * 0.94):int(w * 0.996)] = 255
+    return cv2.inpaint(img, mask, 7, cv2.INPAINT_TELEA)
+
+
+def background(theme, height):
+    """(image, mirrored image) scaled to height, or None if there is no picture."""
+    key = (theme, height)
+    if key in _BG:
+        return _BG[key]
+    res = None
+    for ext in (".png", ".jpg", ".jpeg", ".webp"):
+        path = os.path.join(BG_DIR, f"bg_{theme}{ext}")
+        if os.path.exists(path) and cv2 is not None:
+            img = cv2.imread(path, cv2.IMREAD_COLOR)
+            if img is None:
+                continue
+            img = _unmark(img)
+            h, w = img.shape[:2]
+            nw = max(1, round(w * height / h))
+            img = cv2.resize(img, (nw, height), interpolation=cv2.INTER_AREA)
+            rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            surf = _fin(pygame.image.frombuffer(rgb.tobytes(), (nw, height), "RGB"),
+                        alpha=False)
+            res = (surf, pygame.transform.flip(surf, True, False))
+            break
+    _BG[key] = res
+    return res
+
+
+def draw_background(screen, pair, ox, top):
+    """Scroll the painting slowly. Every other copy is mirrored, so the joins
+    always match and a level of any length never runs out of picture."""
+    img, flipped = pair
+    w = img.get_width()
+    shift = ox * BG_PARALLAX
+    k = int(shift // w)
+    x = -(shift - k * w)
+    while x < screen.get_width():
+        screen.blit(img if k % 2 == 0 else flipped, (int(x), top))
+        x += w
+        k += 1
+
+
+# ==========================================
+# THE HERO
+# ==========================================
+# Our own hero: a young explorer in a leather flying cap with goggles, a red
+# scarf, a blue jacket, sand trousers and brown boots.
+HERO_COLS = dict(
+    skin=(248, 204, 166), hair=(104, 62, 36), cap=(160, 98, 54), trim=(246, 234, 212),
+    rim=(230, 182, 72), lens=(128, 220, 246), strap=(92, 58, 38), scarf=(232, 62, 48),
+    jacket=(52, 112, 224), pants=(214, 178, 118), boot=(104, 62, 36),
+    belt=(80, 48, 30), buckle=(246, 208, 96), iris=(96, 60, 34), mouth=(150, 46, 52),
+    blush=(255, 130, 130),
+)
+# Design sizes, chosen so the drawn figure sits inside the hitbox in platformer.py
+# (30x38 small, 30x72 big): the head may poke a couple of px above it, as before.
+HERO_DIM = {
+    False: dict(W=40, H=44, hr=10.0, neck=7.4, torso=10.5, tw=13.5, thigh=4.7,
+                shin=4.5, lw=3.0, arm=8.0, aw=2.5, bw=4.6, bh=2.6, tail=10.0),
+    True: dict(W=48, H=80, hr=12.0, neck=10.5, torso=23.0, tw=18.5, thigh=12.0,
+               shin=11.5, lw=4.0, arm=17.0, aw=3.2, bw=5.6, bh=3.2, tail=15.0),
+}
+WALK_FRAMES = 8
+
+
+def _hero_pose(name, i):
+    """Leg (thigh angle, knee bend) and arm angles in degrees: 0 is straight
+    down, positive is forward. tail: the scarf's angle above straight back."""
+    if name == "walk":
+        p = 2 * math.pi * i / WALK_FRAMES
+        s, c = math.sin(p), math.cos(p)
+        return dict(legs=((26 * s, 50 * max(0.0, c)), (-26 * s, 50 * max(0.0, -c))),
+                    arms=(-34 * s, 34 * s), ground=True, tail=12, wave=p, mouth="smile")
+    if name == "jump":
+        return dict(legs=((62, 88), (-12, 36)), arms=(78, -168), ground=False,
+                    tail=-38, wave=1.0, mouth="open")
+    if name == "fall":
+        return dict(legs=((22, 30), (-18, 46)), arms=(96, -128), ground=False,
+                    tail=42, wave=2.0, mouth="open")
+    if name == "duck":
+        return dict(legs=((95, 165), (70, 150)), arms=(38, 12), ground=True,
+                    tail=-20, wave=0.5, crouch=True, mouth="smile")
+    if name == "swim":
+        return (dict(legs=((24, 24), (-26, 12)), arms=(104, -150), ground=False,
+                     tail=4, wave=0.0, mouth="smile") if i == 0 else
+                dict(legs=((-8, 12), (16, 32)), arms=(62, 64), ground=False,
+                     tail=-6, wave=2.0, mouth="smile"))
+    return dict(legs=((4, 6), (-4, 6)), arms=(8, -8), ground=True, tail=-58,
+                wave=0.0, mouth="smile")
+
+
+def _hero_frame(big, name, i=0):
+    D, C = HERO_DIM[big], HERO_COLS
+    P = _hero_pose(name, i)
+    W, H = D["W"], D["H"]
+    cv = Canvas(W, H)
+    fx, fy = W / 2 - 1.5, H - 0.6          # under his feet; the nose sticks out front
+    crouch = P.get("crouch", False)
+    r, tw = D["hr"], D["tw"]
+
+    def leg_pts(th, bend):
+        a1, a2 = math.radians(th), math.radians(th - bend)
+        knee = (math.sin(a1) * D["thigh"], math.cos(a1) * D["thigh"])
+        ank = (knee[0] + math.sin(a2) * D["shin"], knee[1] + math.cos(a2) * D["shin"])
+        return knee, ank
+
+    legs = [leg_pts(*lg) for lg in P["legs"]]
+    low = max(l[1][1] for l in legs) if P["ground"] else D["thigh"] + D["shin"]
+    hip = (fx, fy - low - D["bh"] * 1.05)
+    torso = D["torso"] * (0.62 if crouch else 1.0)
+    top = hip[1] - torso
+    head = (fx + 1.0, top - D["neck"] * (0.7 if crouch else 1.0))
+    hx, hy = head
+    dark = 0.74
+
+    def arm_pts(sh, ang):
+        a = math.radians(ang)
+        v = (math.sin(a) * D["arm"], math.cos(a) * D["arm"])
+        return (sh[0] + v[0] * 0.7, sh[1] + v[1] * 0.7), (sh[0] + v[0], sh[1] + v[1])
+
+    sh_y = top + D["aw"] * 1.7
+    sh_front, sh_back = (fx + tw * 0.1, sh_y), (fx - tw * 0.2, sh_y)
+
+    def arm(sh, ang, k):
+        elbow, hand = arm_pts(sh, ang)
+        cv.part(lambda s, c: capsule(s, c, sh, elbow, D["aw"]), mul(C["jacket"], k))
+        cv.part(lambda s, c: circle(s, c, hand, D["aw"] * 1.1), mul(C["skin"], k), ow=0.8)
+
+    def leg(knee, ank, k):
+        kp = (hip[0] + knee[0], hip[1] + knee[1])
+        ap = (hip[0] + ank[0], hip[1] + ank[1])
+
+        def pants(s, c):
+            capsule(s, c, (hip[0], hip[1] - D["lw"] * 0.6), kp, D["lw"])
+            capsule(s, c, kp, ap, D["lw"] * 0.9)
+        cv.part(pants, mul(C["pants"], k))
+        cv.part(lambda s, c: ellipse(s, c, (ap[0] + D["bw"] * 0.35, ap[1] + D["bh"] * 0.2),
+                                     D["bw"], D["bh"]), mul(C["boot"], k), spec=0.5)
+
+    # ---- back to front ----
+    arm(sh_back, P["arms"][1], dark)
+    leg(*legs[1], dark)
+    leg(*legs[0], 1.0)
+
+    # the scarf's tail streams out behind
+    phi = math.radians(P["tail"])
+    start = (fx - tw * 0.28, top + 0.8)
+    pts = []
+    for j in range(6):
+        t = j / 5
+        wave = math.sin(P["wave"] + t * 4.0) * 1.4 * t * (r / 10)
+        pts.append((start[0] - math.cos(phi) * D["tail"] * t + math.sin(phi) * wave,
+                    start[1] - math.sin(phi) * D["tail"] * t + math.cos(phi) * wave))
+
+    def tail(s, c):
+        for j in range(5):
+            capsule(s, c, pts[j], pts[j + 1], D["aw"] * (1.0 - 0.45 * j / 5))
+    cv.part(tail, mul(C["scarf"], 0.86))
+
+    # jacket, belt, zip
+    cv.part(lambda s, c: rrect(s, c, fx - tw / 2, top, tw, torso + D["lw"] * 0.7,
+                               tw * 0.42), C["jacket"], spec=0.3)
+    cv.part(lambda s, c: rrect(s, c, fx - tw / 2 + 0.3, hip[1] - D["lw"] * 0.45,
+                               tw - 0.6, D["lw"] * 0.8, 1.0), C["belt"], ow=0.7, bevel=1.2)
+    cv.part(lambda s, c: rrect(s, c, fx + tw * 0.1, hip[1] - D["lw"] * 0.55,
+                               D["lw"] * 0.95, D["lw"] * 1.0, 0.6), C["buckle"], ow=0.6,
+            bevel=0.8, spec=0.8)
+    zx = fx + tw * 0.22
+    cv.flat(lambda s: thick(s, mul(C["jacket"], 0.62),
+                            [(zx, top + D["aw"] * 1.6), (zx, hip[1] - D["lw"] * 0.5)],
+                            max(0.45, tw * 0.035)))
+    # scarf wrapped round the neck
+    cv.part(lambda s, c: ellipse(s, c, (fx + 0.6, top + 0.5), tw * 0.5, D["aw"] * 1.05),
+            C["scarf"])
+
+    # ---- the head ----
+    cv.part(lambda s, c: circle(s, c, (hx, hy), r), C["skin"], spec=0.25)
+    cv.part(lambda s, c: poly(s, c, [
+        (hx + r * 0.02, hy - r * 0.52), (hx + r * 0.98, hy - r * 0.46),
+        (hx + r * 0.86, hy - r * 0.14), (hx + r * 0.68, hy - r * 0.3),
+        (hx + r * 0.52, hy - r * 0.1), (hx + r * 0.34, hy - r * 0.28),
+        (hx + r * 0.12, hy - r * 0.12)]), C["hair"], ow=0.7, bevel=2.0)
+
+    def cap(s, c):
+        pts = []
+        for k in range(25):
+            a = math.radians(168 + (356 - 168) * k / 24)   # back, over the top, front
+            pts.append((hx + r * 1.07 * math.cos(a), hy + r * 1.07 * math.sin(a)))
+        pts += [(hx + r * 0.58, hy - r * 0.38), (hx - r * 0.2, hy - r * 0.22)]
+        poly(s, c, pts)
+        rrect(s, c, hx - r * 1.1, hy - r * 0.45, r * 0.72, r * 1.12, r * 0.32)  # ear flap
+    cv.part(cap, C["cap"], spec=0.3)
+
+    def trim(s, c):
+        thick(s, c, [(hx + r * 1.02, hy - r * 0.12), (hx + r * 0.58, hy - r * 0.36),
+                     (hx - r * 0.22, hy - r * 0.2), (hx - r * 0.42, hy - r * 0.02)], r * 0.22)
+        ellipse(s, c, (hx - r * 0.74, hy + r * 0.66), r * 0.4, r * 0.15)
+    cv.part(trim, C["trim"], ow=0.7, bevel=2.5)
+
+    lenses = (((hx + r * 0.05, hy - r * 0.74), r * 0.26), ((hx + r * 0.6, hy - r * 0.64), r * 0.29))
+    cv.part(lambda s, c: thick(s, c, [(hx - r * 1.0, hy - r * 0.32),
+                                      (hx - r * 0.35, hy - r * 0.76), lenses[0][0]],
+                               r * 0.2), C["strap"], ow=0.6, bevel=1.5)
+    for (lc, lr) in lenses:
+        cv.part(lambda s, c, lc=lc, lr=lr: circle(s, c, lc, lr), C["rim"], ow=0.8,
+                spec=0.7)
+        cv.part(lambda s, c, lc=lc, lr=lr: circle(s, c, lc, lr * 0.66), C["lens"],
+                ink=None, spec=0.9, shine=12)
+        cv.flat(lambda s, lc=lc, lr=lr: circle(s, (255, 255, 255),
+                                               (lc[0] - lr * 0.25, lc[1] - lr * 0.25),
+                                               lr * 0.2))
+
+    def face(s):
+        for (ex, ey), rx, ry in (((hx + r * 0.02, hy + r * 0.08), r * 0.19, r * 0.28),
+                                 ((hx + r * 0.52, hy + r * 0.1), r * 0.21, r * 0.3)):
+            ellipse(s, INK, (ex, ey), rx + r * 0.07, ry + r * 0.07)
+            ellipse(s, (255, 255, 255), (ex, ey), rx, ry)
+            circle(s, C["iris"], (ex + r * 0.04, ey + r * 0.05), r * 0.14)
+            circle(s, INK, (ex + r * 0.05, ey + r * 0.06), r * 0.085)
+            circle(s, (255, 255, 255), (ex + r * 0.09, ey - r * 0.03), r * 0.06)
+        for a, b in (((hx - r * 0.16, hy - r * 0.2), (hx + r * 0.16, hy - r * 0.25)),
+                     ((hx + r * 0.34, hy - r * 0.24), (hx + r * 0.72, hy - r * 0.21))):
+            thick(s, C["hair"], [a, b], r * 0.09)
+        if P.get("mouth") == "open":
+            ellipse(s, INK, (hx + r * 0.6, hy + r * 0.52), r * 0.15, r * 0.17)
+            ellipse(s, C["mouth"], (hx + r * 0.6, hy + r * 0.52), r * 0.1, r * 0.12)
+        else:
+            thick(s, C["mouth"], [(hx + r * 0.36, hy + r * 0.46), (hx + r * 0.58, hy + r * 0.56),
+                                  (hx + r * 0.8, hy + r * 0.44)], r * 0.08)
+    cv.flat(face)
+    cv.soft(lambda s: (circle(s, (*C["blush"], 80), (hx + r * 0.2, hy + r * 0.4), r * 0.15),
+                       circle(s, (*C["blush"], 70), (hx + r * 0.84, hy + r * 0.36), r * 0.1)))
+    cv.part(lambda s, c: ellipse(s, c, (hx + r * 0.98, hy + r * 0.22), r * 0.17, r * 0.15),
+            C["skin"], ow=0.6)
+
+    arm(sh_front, P["arms"][0], 1.0)
+    return cv.done()
+
+
+_HERO = {}
+
+
+def hero(big, name, i=0, left=False):
+    """A frame of the hero: name is idle, walk (i of WALK_FRAMES), jump, fall,
+    duck or swim (i of 2)."""
+    key = (bool(big), name, i)
+    pair = _HERO.get(key)
+    if pair is None:
+        spr = _hero_frame(bool(big), name, i)
+        pair = _HERO[key] = (spr, pygame.transform.flip(spr, True, False))
+    return pair[1 if left else 0]
+
+
+# ==========================================
+# CREATURES AND THINGS
+# ==========================================
+NUT, NUT_CAP, NUT_FEET = (218, 140, 70), (134, 92, 54), (88, 52, 30)
+
+
+def _acorn(i, squashed=False):
+    """The walker you stomp: a grumpy acorn on little feet. Faces left."""
+    cv = Canvas(40, 40)
+    fx, fy = 20.0, 39.5
+    if squashed:
+        cv.part(lambda s, c: ellipse(s, c, (fx, fy - 5), 15, 5.2), NUT, spec=0.5)
+        cv.part(lambda s, c: ellipse(s, c, (fx, fy - 10), 16, 4.4), NUT_CAP)
+
+        def xs(s):
+            for ex in (fx - 6, fx + 3):
+                thick(s, INK, [(ex - 2, fy - 7.5), (ex + 2, fy - 3.5)], 1.1)
+                thick(s, INK, [(ex - 2, fy - 3.5), (ex + 2, fy - 7.5)], 1.1)
+        cv.flat(xs)
+        return cv.done()
+    p = i * math.pi / 2
+    l1, l2 = max(0.0, math.sin(p)) * 2.4, max(0.0, -math.sin(p)) * 2.4
+    by = fy - 14 - abs(math.sin(p)) * 0.8
+    cv.part(lambda s, c: ellipse(s, c, (fx + 6, fy - 2.8 - l2), 5, 3), mul(NUT_FEET, 0.8),
+            ow=0.9)
+    cv.part(lambda s, c: ellipse(s, c, (fx - 6, fy - 2.8 - l1), 5, 3), NUT_FEET, ow=0.9)
+    cv.part(lambda s, c: ellipse(s, c, (fx, by), 13.5, 11.5), NUT, spec=0.6, shine=30)
+    cv.part(lambda s, c: capsule(s, c, (fx + 1, by - 14), (fx + 3.2, by - 19.5), 1.6),
+            mul(NUT_CAP, 0.85), ow=0.8)
+    cv.part(lambda s, c: ellipse(s, c, (fx, by - 8.5), 15.5, 7.5), NUT_CAP)
+
+    def scales(s):
+        dk = mul(NUT_CAP, 0.68)
+        for row, (yy, n) in enumerate(((by - 12.5, 4), (by - 9.2, 6), (by - 5.8, 7))):
+            for k in range(n):
+                xx = fx - 12 + 24 * (k + 0.5 + 0.5 * (row % 2)) / (n + 0.5)
+                if ((xx - fx) / 15) ** 2 + ((yy - (by - 8.5)) / 7.5) ** 2 < 0.8:
+                    thick(s, dk, [(xx - 1.4, yy - 0.6), (xx, yy + 0.7), (xx + 1.4, yy - 0.6)], 0.7)
+
+    def face(s):
+        for ex in (fx - 6, fx + 1.2):
+            ellipse(s, INK, (ex, by + 1.2), 3.7, 4.5)
+            ellipse(s, (255, 255, 255), (ex, by + 1.2), 3.0, 3.8)
+            circle(s, INK, (ex - 1.0, by + 1.9), 1.8)
+            circle(s, (255, 255, 255), (ex - 0.4, by + 1.0), 0.6)
+        thick(s, (70, 34, 20), [(fx - 10.2, by - 3.4), (fx - 3.4, by - 1.2)], 1.6)
+        thick(s, (70, 34, 20), [(fx - 1.6, by - 1.2), (fx + 4.8, by - 3.4)], 1.6)
+        thick(s, INK, [(fx - 6.5, by + 8.0), (fx - 3.4, by + 6.8), (fx - 0.3, by + 8.0)], 1.0)
+        poly(s, (255, 255, 255), [(fx - 5.0, by + 7.3), (fx - 3.6, by + 7.0), (fx - 4.3, by + 9.0)])
+    cv.flat(scales)
+    cv.flat(face)
+    return cv.done()
+
+
+_ACORN = {}
+
+
+def acorn(i, right=False, squashed=False):
+    key = (i % 4, squashed)
+    pair = _ACORN.get(key)
+    if pair is None:
+        spr = _acorn(i % 4, squashed)
+        pair = _ACORN[key] = (spr, pygame.transform.flip(spr, True, False))
+    return pair[1 if right else 0]
+
+
+TRAP_GREEN, TRAP_LIP, TRAP_IN = (124, 200, 70), (214, 62, 84), (150, 24, 58)
+CHOMP_STEPS = 6
+
+
+def _trap_head(k):
+    """A snapping trap-plant's head, jaws apart by step k of CHOMP_STEPS."""
+    c = k / (CHOMP_STEPS - 1)
+    gap = 1.5 + 11.0 * c
+    cv = Canvas(46, 46)
+    cx, cy = 23.0, 23.0
+    up, lo = cy - gap / 2, cy + gap / 2
+    cv.part(lambda s, col: ellipse(s, col, (cx, cy), 13, gap / 2 + 4), TRAP_IN, bevel=2,
+            amb=0.6)
+
+    def teeth(s, col, edge, d):
+        n, ln = 5, 3.4 + 2.2 * c
+        for j in range(n):
+            x = cx - 12 + 24 * j / (n - 1)
+            poly(s, col, [(x - 1.8, edge), (x + 1.8, edge), (x, edge + d * ln)])
+
+    def lower(s, col):
+        poly(s, col, [(cx + 15 * math.cos(t), lo + 9.5 * math.sin(t))
+                      for t in (math.pi * j / 24 for j in range(25))])
+
+    def upper(s, col):
+        poly(s, col, [(cx + 16.5 * math.cos(t), up - 13 * math.sin(t))
+                      for t in (math.pi * j / 24 for j in range(25))])
+    def cilia(s, col):
+        # the bristles round a trap's rim: what makes it read as a plant, not a mouth
+        for side in (-1, 1):
+            for j, (edge, d) in enumerate(((up, -1), (lo, 1))):
+                for i in range(4):
+                    bx = cx + side * (9 + i * 2.2)
+                    tip = (cx + side * (15.5 + i * 2.0), edge + d * (4.5 + i * 1.6 - j * 0.5))
+                    thick(s, col, [(bx, edge + d * 0.5), tip], 1.1)
+    cv.part(cilia, (178, 214, 92), ow=0.5, bevel=0.6)
+    cv.part(lambda s, col: teeth(s, col, lo, -1), (250, 246, 230), ow=0.6)
+    cv.part(lower, mul(TRAP_GREEN, 0.92), spec=0.4)
+    cv.part(lambda s, col: thick(s, col, [(cx - 14.4, lo + 0.6), (cx + 14.4, lo + 0.6)], 2.2),
+            TRAP_LIP, ow=0.5, bevel=1.0)
+    cv.part(lambda s, col: teeth(s, col, up, 1), (250, 246, 230), ow=0.6)
+    cv.part(upper, TRAP_GREEN, spec=0.45)
+    cv.part(lambda s, col: thick(s, col, [(cx - 16, up - 0.6), (cx + 16, up - 0.6)], 2.4),
+            TRAP_LIP, ow=0.5, bevel=1.0)
+
+    def veins(s):
+        dk = mul(TRAP_GREEN, 0.72)
+        for dx in (-9, -3, 3, 9):
+            thick(s, dk, [(cx + dx * 0.4, up - 10.5), (cx + dx, up - 3.5)], 0.7)
+        for sx in (-8, 0, 8):
+            circle(s, mix(TRAP_GREEN, (250, 250, 160), 0.45), (cx + sx, up - 7.5 - abs(sx) * 0.1), 1.0)
+    cv.flat(veins)
+    return cv.done()
+
+
+_TRAP = {}
+
+
+def trap_head(chomp):
+    k = max(0, min(CHOMP_STEPS - 1, int(round(chomp * (CHOMP_STEPS - 1)))))
+    if k not in _TRAP:
+        _TRAP[k] = _trap_head(k)
+    return _TRAP[k]
+
+
+def trap_stem():
+    if "stem" not in _TRAP:
+        cv = Canvas(12, 150)
+        cv.part(lambda s, c: rrect(s, c, 2.5, 0, 7, 150, 3.5), (74, 160, 72), ow=0.9)
+        cv.flat(lambda s: thick(s, (58, 128, 58), [(7.2, 2), (7.2, 148)], 0.8))
+        _TRAP["stem"] = cv.done()
+        for side in (-1, 1):
+            lf = Canvas(24, 14)
+            cx = 12
+            ang = -0.45 * side
+            lf.part(lambda s, c: ellipse(s, c, (cx + side * 4, 7), 8.5, 3.6, ang),
+                    (100, 192, 82), ow=0.8)
+            lf.flat(lambda s: thick(s, (64, 140, 60), [(cx, 7 + side * 1.6),
+                                                      (cx + side * 9, 7 - side * 3.4)], 0.6))
+            _TRAP[("leaf", side)] = lf.done()
+    return _TRAP["stem"], _TRAP[("leaf", -1)], _TRAP[("leaf", 1)]
+
+
+# Mushrooms: the cap is what tells you which one it is.
+MUSH = {"mushroom": (226, 64, 52), "life": (238, 92, 150), "spring": (44, 174, 198),
+        "gold": (252, 202, 52), "fire": (252, 140, 40), "rot": (112, 120, 56)}
+
+
+def _mushroom(kind):
+    base = MUSH.get(kind, MUSH["mushroom"])
+    cv = Canvas(32, 32)
+    cx, by = 16.0, 31.5
+    stem = (200, 202, 180) if kind == "rot" else (250, 238, 214)
+    cv.part(lambda s, c: rrect(s, c, cx - 8, by - 16, 16, 15.5, 6), stem)
+
+    def eyes(s):
+        for ex in (cx - 3.3, cx + 3.3):
+            ellipse(s, INK, (ex, by - 7.5), 1.4, 2.4)
+            circle(s, (255, 255, 255), (ex + 0.3, by - 8.4), 0.5)
+        if kind == "rot":
+            thick(s, INK, [(cx - 3, by - 3), (cx, by - 4.2), (cx + 3, by - 3)], 0.8)
+    cv.flat(eyes)
+
+    def cap(s, c):
+        poly(s, c, [(cx + 15 * math.cos(t), by - 14 - 13 * math.sin(t))
+                    for t in (math.pi * j / 24 for j in range(25))])
+        ellipse(s, c, (cx, by - 14), 15, 3)
+    cv.part(cap, base, ow=1.1, spec=0.5)
+    cream = (252, 246, 230)
+    if kind in ("mushroom", "rot"):
+        dots = (206, 214, 80) if kind == "rot" else cream
+        for (dx, dy, rr) in ((-8, -20, 3.4), (1, -24.5, 3.0), (8.5, -18.5, 3.2)):
+            cv.part(lambda s, c, dx=dx, dy=dy, rr=rr: ellipse(s, c, (cx + dx, by + dy), rr, rr * 0.85),
+                    dots, ink=None, amb=0.7, bevel=1.5)
+    elif kind == "life":
+        def heart(s, c):
+            circle(s, c, (cx - 2.6, by - 21), 3.1)
+            circle(s, c, (cx + 2.6, by - 21), 3.1)
+            poly(s, c, [(cx - 5.5, by - 20), (cx + 5.5, by - 20), (cx, by - 14.5)])
+        cv.part(heart, (255, 226, 238), ow=0.6, bevel=2)
+    elif kind == "spring":
+        cv.part(lambda s, c: thick(s, c, [(cx - 6, by - 16.5), (cx, by - 22.5), (cx + 6, by - 16.5)], 2.8),
+                cream, ow=0.6, bevel=1.5)
+    elif kind == "fire":
+        cv.part(lambda s, c: poly(s, c, [(cx, by - 26), (cx + 4.5, by - 19), (cx + 2.5, by - 15.5),
+                                         (cx - 2.5, by - 15.5), (cx - 4.5, by - 19)]),
+                (255, 232, 120), ink=None, amb=0.75)
+    elif kind == "gold":
+        cv.flat(lambda s: (thick(s, (255, 255, 236), [(cx - 6, by - 21), (cx - 2, by - 21)], 1),
+                           thick(s, (255, 255, 236), [(cx - 4, by - 23), (cx - 4, by - 19)], 1)))
+    return cv.done()
+
+
+_MUSH = {}
+
+
+def mushroom(kind):
+    if kind not in _MUSH:
+        _MUSH[kind] = _mushroom(kind)
+    return _MUSH[kind]
+
+
+COIN_FRAMES = 16
+_COIN = {}
+
+
+def coin(k):
+    """A coin turning: frame k of COIN_FRAMES."""
+    k %= COIN_FRAMES
+    if k in _COIN:
+        return _COIN[k]
+    w = abs(math.cos(2 * math.pi * k / COIN_FRAMES))
+    rx, ry = max(1.3, 9.0 * w), 12.0
+    cv = Canvas(22, 28)
+    c = (11.0, 14.0)
+    cv.part(lambda s, col: ellipse(s, col, c, rx, ry), (214, 148, 28), ink=(124, 72, 12),
+            ow=0.9, spec=0.7, shine=14)
+    if rx > 3:
+        cv.part(lambda s, col: ellipse(s, col, c, rx * 0.7, ry * 0.74), (254, 210, 70),
+                ink=None, spec=0.8, shine=14, bevel=2.5)
+        if w > 0.5:
+            cv.part(lambda s, col: rrect(s, col, c[0] - 1.3 * w, c[1] - 5.5, 2.6 * w, 11, 1),
+                    (232, 172, 40), ink=None, bevel=1.0)
+    _COIN[k] = cv.done()
+    return _COIN[k]
+
+
+_FIRE = {}
+
+
+def fireball(r, blaze=False):
+    key = (r, blaze)
+    if key not in _FIRE:
+        n = int(r * 2 + 6)
+        cv = Canvas(n, n)
+        c = (n / 2, n / 2)
+        cv.part(lambda s, col: circle(s, col, c, r), (255, 120, 30) if not blaze else (255, 80, 40),
+                ink=(190, 40, 10) if not blaze else (150, 10, 10), ow=0.7, spec=0.9, shine=8)
+        cv.part(lambda s, col: circle(s, col, (c[0] - r * 0.15, c[1] - r * 0.15), r * 0.55),
+                (255, 236, 140) if not blaze else (255, 255, 240), ink=None, amb=0.85)
+        _FIRE[key] = cv.done()
+    return _FIRE[key]
+
+
+def glow(radius, color):
+    """A soft additive halo (blit with BLEND_RGB_ADD)."""
+    key = ("glow", radius, color)
+    if key not in _FIRE:
+        n = radius * 2
+        y, x = np.mgrid[0:n, 0:n]
+        d = np.sqrt((x - radius + 0.5) ** 2 + (y - radius + 0.5) ** 2) / radius
+        k = np.clip(1 - d, 0, 1) ** 2
+        rgb = (np.array(color, np.float32)[None, None, :] * k[..., None]).astype(np.uint8)
+        surf = pygame.Surface((n, n))
+        pygame.surfarray.blit_array(surf, rgb.transpose(1, 0, 2))
+        _FIRE[key] = _fin(surf, alpha=False)
+    return _FIRE[key]
+
+
+def shadow(w):
+    """A soft oval shadow, w px wide, for something standing on the ground."""
+    w = max(8, int(w))
+    key = ("shadow", w)
+    if key not in _FIRE:
+        h = max(4, w // 4)
+        y, x = np.mgrid[0:h, 0:w]
+        d = np.sqrt(((x - w / 2 + 0.5) / (w / 2)) ** 2 + ((y - h / 2 + 0.5) / (h / 2)) ** 2)
+        a = (np.clip(1 - d, 0, 1) ** 1.2 * 110).astype(np.uint8)
+        _FIRE[key] = _surf(np.zeros((w, h, 3), np.uint8), a.T.copy())
+    return _FIRE[key]
+
+
+def prewarm():
+    """Build every character frame up front (about 0.2 s, once per run), so
+    the first jump or the first mushroom never costs a dropped frame."""
+    for big in (False, True):
+        for name, n in (("idle", 1), ("walk", WALK_FRAMES), ("jump", 1), ("fall", 1),
+                        ("duck", 1), ("swim", 2)):
+            for i in range(n):
+                hero(big, name, i)
+    for i in range(4):
+        acorn(i)
+    acorn(0, squashed=True)
+    for k in range(CHOMP_STEPS):
+        trap_head(k / (CHOMP_STEPS - 1))
+    trap_stem()
+    for kind in MUSH:
+        mushroom(kind)
+    for k in range(COIN_FRAMES):
+        coin(k)
+    for blaze in (False, True):
+        fireball(7, blaze)
+
+
+# ==========================================
+# TILES
+# ==========================================
+# How each theme's ground is finished on top.
+STYLE = {LV.THEME_OVERWORLD: "grass", LV.THEME_NIGHT: "grass", LV.THEME_AUTUMN: "grass",
+         LV.THEME_HARVEST: "grass", LV.THEME_STORM: "grass", LV.THEME_HIGHLANDS: "snow",
+         LV.THEME_AURORA: "snow", LV.THEME_WATER: "sand", LV.THEME_UNDERGROUND: "rock",
+         LV.THEME_CASTLE: "rock", LV.THEME_KEEP: "rock", LV.THEME_ASHEN: "rock"}
+TEX_W, TEX_H = 640, 320                   # the dirt repeats every 16 x 8 tiles
+STRIP_TOP = 14                            # grass blades rise this far above a tile
+PIPES = (LV.PIPE, LV.PIPE_IN, LV.EXIT)
+C_PIPE = (40, 176, 84)
+
+
+def _tile_noise(rng, cx, cy, w, h):
+    """Smooth noise that repeats seamlessly every w x h px. Shape (w, h)."""
+    g = rng.random((cx, cy)).astype(np.float32)
+    big = np.tile(g, (3, 3))
+    up = cv2.resize(big, (h * 3, w * 3), interpolation=cv2.INTER_CUBIC)
+    return up[w:2 * w, h:2 * h]
+
+
+def _cyl(w, h, base, spec=0.55, shine=30.0):
+    """A vertical cylinder face, lit from the left: an RGB array (w, h, 3)."""
+    x = (np.arange(w) + 0.5) / w * 2 - 1
+    nx, nz = x, np.sqrt(np.clip(1 - x * x, 0.0, 1.0))
+    lx, lz = _norm((LIGHT[0], LIGHT[2]))
+    hx, hz = _norm((lx, lz + 1.0))
+    diff = np.clip(nx * lx + nz * lz, 0.0, 1.0)
+    sp = np.clip(nx * hx + nz * hz, 0.0, 1.0) ** shine * spec
+    k = (0.35 + 0.65 * diff) / (0.35 + 0.65 * lz)
+    col = np.clip(np.array(base, np.float32)[None, :] * k[:, None] + 255 * sp[:, None], 0, 255)
+    return np.repeat(col[:, None, :], h, axis=1).astype(np.uint8)
+
+
+class TileSet:
+    """The lit tiles of one theme, built on first use and cached."""
+
+    def __init__(self, name, th):
+        self.name, self.th = name, th
+        self.style = STYLE.get(name, "grass")
+        self.cache = {}
+        self._dirt = self._strip = None
+        self.painted = False            # set by the game when there is a painting
+
+    def soil(self):
+        """The earth colour. Under grass it is pulled a little towards a cool
+        brown: the theme's flat orange-brown reads as clay once it is lit."""
+        g = self.th["ground"]
+        return mix(g, (112, 80, 58), 0.3) if self.style == "grass" else g
+
+    # ---------- the ground ----------
+    def dirt(self):
+        if self._dirt is None:
+            rng = np.random.default_rng(_hash(self.name, "dirt"))
+            soil = self.soil()
+            base = np.array(soil, np.float32)
+            n = (0.55 * _tile_noise(rng, 12, 6, TEX_W, TEX_H)
+                 + 0.3 * _tile_noise(rng, 40, 20, TEX_W, TEX_H)
+                 + 0.15 * _tile_noise(rng, 160, 80, TEX_W, TEX_H))
+            y = np.arange(TEX_H, dtype=np.float32)[None, :]
+            strata = 0.05 * np.sin(y * 2 * math.pi * 7 / TEX_H + n * 4.0)
+            k = 0.8 + 0.4 * n + strata
+            rgb = np.clip(base[None, None, :] * k[..., None], 0, 255).astype(np.uint8)
+            surf = pygame.Surface((TEX_W, TEX_H))
+            pygame.surfarray.blit_array(surf, rgb)
+            surf = surf.convert_alpha() if pygame.display.get_surface() else surf
+            r2 = random.Random(_hash(self.name, "pebbles"))
+            stone = mix(soil, (196, 186, 170), 0.6)
+            pebbles = []
+            for i in range(8):
+                pw, ph = r2.uniform(6, 15), r2.uniform(4, 9)
+                cv = Canvas(int(pw) + 4, int(ph) + 4)
+                col = mul(stone, r2.uniform(0.85, 1.15))
+                cv.part(lambda s, c, pw=pw, ph=ph: ellipse(s, c, (pw / 2 + 2, ph / 2 + 2),
+                                                            pw / 2, ph / 2),
+                        col, ink=mul(soil, 0.5), ow=0.7, spec=0.35)
+                pebbles.append(cv.done())
+            for i in range(30):
+                p = pebbles[r2.randrange(len(pebbles))]
+                x, y0 = r2.uniform(0, TEX_W), r2.uniform(0, TEX_H)
+                for dx in (-TEX_W, 0, TEX_W):
+                    for dy in (-TEX_H, 0, TEX_H):
+                        surf.blit(p, (int(x + dx), int(y0 + dy)))
+            for i in range(900):              # grit
+                x, y0 = r2.randrange(TEX_W), r2.randrange(TEX_H)
+                c = mul(soil, r2.choice((0.72, 0.8, 1.18, 1.25)))
+                surf.fill(c, (x, y0, r2.choice((1, 2)), 1))
+            self._dirt = surf
+        return self._dirt
+
+    def strip(self):
+        """The top finish (grass, snow, sand or rock), 640 px wide and seamless.
+        The tile's top edge is STRIP_TOP px down from the top of the strip."""
+        if self._strip is not None:
+            return self._strip
+        W, H, y0, k = TEX_W, 42, STRIP_TOP, 2
+        rng = random.Random(_hash(self.name, "strip"))
+        top = self.th["ground_top"]
+        style = self.style
+        surf = pygame.Surface((W * k, H * k), pygame.SRCALPHA)
+        # the shadow the overhang casts on the dirt
+        shade = pygame.Surface((W * k, H * k), pygame.SRCALPHA)
+        for i in range(10 * k):
+            a = int(120 * (1 - i / (10 * k)) ** 1.6)
+            pygame.draw.line(shade, (0, 0, 0, a), (0, (y0 + 6) * k + i), (W * k, (y0 + 6) * k + i))
+        surf.blit(shade, (0, 0))
+        if style == "snow":
+            light, dark, depth = (250, 252, 255), (178, 196, 222), 9
+        elif style == "rock":
+            light, dark, depth = mix(top, (255, 255, 255), 0.22), mul(top, 0.7), 6
+        elif style == "sand":
+            light, dark, depth = mix(top, (255, 250, 220), 0.3), mul(top, 0.75), 6
+        else:
+            light, dark, depth = mix(top, (255, 255, 200), 0.32), mul(top, 0.58), 10
+        # the band: a wavy lower edge with tufts hanging over the dirt
+        mask = pygame.Surface((W * k, H * k), pygame.SRCALPHA)
+        pts = []
+        for x in range(0, W + 1, 4):
+            t = 2 * math.pi * x / W
+            yb = y0 + depth + 1.8 * math.sin(t * 9) + 1.2 * math.sin(t * 23 + 1.3)
+            pts.append((x * k, yb * k))
+        topline = []
+        for x in range(W, -1, -4):
+            t = 2 * math.pi * x / W
+            bump = 1.6 * abs(math.sin(t * 31)) if style == "snow" else 0.5 * math.sin(t * 40)
+            topline.append((x * k, (y0 - 1.5 - bump) * k))
+        pygame.draw.polygon(mask, WHITE, pts + topline)
+        n_tufts = 34 if style in ("grass", "snow") else 0
+        for i in range(n_tufts):
+            x = rng.uniform(0, W)
+            ln = rng.uniform(3, 7) if style == "grass" else rng.uniform(2, 5)
+            for dx in (-W, 0, W):
+                xx = x + dx
+                if style == "snow":        # icicles
+                    pygame.draw.polygon(mask, WHITE, [((xx - 1.6) * k, (y0 + depth) * k),
+                                                      ((xx + 1.6) * k, (y0 + depth) * k),
+                                                      (xx * k, (y0 + depth + ln) * k)])
+                else:
+                    pygame.draw.polygon(mask, WHITE, [((xx - 3) * k, (y0 + depth - 1) * k),
+                                                      ((xx + 3) * k, (y0 + depth - 1) * k),
+                                                      ((xx + rng.uniform(-1, 1)) * k,
+                                                       (y0 + depth + ln) * k)])
+        a = pygame.surfarray.array_alpha(mask)
+        ys = (np.arange(H * k, dtype=np.float32) / k - (y0 - 2)) / (depth + 4)
+        t = np.clip(ys, 0, 1)[None, :, None]
+        lo, hi = np.array(dark, np.float32), np.array(light, np.float32)
+        nz = _tile_noise(np.random.default_rng(_hash(self.name, "bandnoise")), 80, 6, W * k, H * k)
+        rgb = (hi * (1 - t) + lo * t) * (0.9 + 0.2 * nz[..., None])
+        surf.blit(_surf(np.clip(rgb, 0, 255).astype(np.uint8), a), (0, 0))
+        if style == "grass":                   # blades, then a few tiny flowers
+            for layer, (count, lo_t, hi_t) in enumerate(((520, 0.0, 0.55), (420, 0.35, 1.0))):
+                for i in range(count):
+                    x = rng.uniform(0, W)
+                    h = rng.uniform(4, 11) + (2 if layer else 0)
+                    lean = rng.uniform(-2.5, 2.5)
+                    w = rng.uniform(1.0, 2.0)
+                    base_y = y0 + rng.uniform(0.5, 3.5)
+                    col = mix(dark, light, rng.uniform(lo_t, hi_t))
+                    for dx in (-W, 0, W):
+                        xx = x + dx
+                        pygame.draw.polygon(surf, col, [((xx - w / 2) * k, base_y * k),
+                                                        ((xx + w / 2) * k, base_y * k),
+                                                        ((xx + lean) * k, (base_y - h) * k)])
+            for i in range(14):
+                x, y = rng.uniform(0, W), y0 - rng.uniform(2, 6)
+                petal = rng.choice(((255, 255, 255), (255, 236, 120), (255, 200, 220)))
+                for dx in (-W, 0, W):
+                    for a2 in range(5):
+                        ang = a2 * 2 * math.pi / 5
+                        pygame.draw.circle(surf, petal, ((x + dx + math.cos(ang) * 1.2) * k,
+                                                         (y + math.sin(ang) * 1.2) * k), 1.0 * k)
+                    pygame.draw.circle(surf, (250, 200, 60), ((x + dx) * k, y * k), 0.7 * k)
+        self._strip = _fin(pygame.transform.smoothscale(surf, (W, H)))
+        return self._strip
+
+    def _caps(self):
+        """Rounded ends for the top finish where the ground stops at a pit."""
+        if "caps" not in self.cache:
+            top = self.th["ground_top"]
+            col = (236, 242, 252) if self.style == "snow" else mix(top, (255, 255, 200), 0.12)
+            caps = []
+            for side in (-1, 1):
+                cv = Canvas(14, 26)
+                cx = 7 + side * 2         # centred on the tile's edge
+                cv.part(lambda s, c, cx=cx: ellipse(s, c, (cx, 13), 4.6, 7.2), col,
+                        ink=mul(top, 0.45), ow=0.6)
+                caps.append(cv.done())
+            self.cache["caps"] = caps
+        return self.cache["caps"]
+
+    def ground_tile(self, c, depth, top, el, er, eb):
+        key = ("g", c % 16, min(depth, 6), top, el, er, eb)
+        hit = self.cache.get(key)
+        if hit:
+            return hit
+        tile = self.dirt().subsurface(((c % 16) * TILE, (depth * TILE) % TEX_H, TILE, TILE)).copy()
+        px = pygame.surfarray.pixels3d(tile)
+        yd = depth * TILE + np.arange(TILE, dtype=np.float32)
+        k = 1.0 - 0.38 * np.clip(yd / 190.0, 0, 1)            # darker deeper down
+        kk = np.repeat(k[None, :], TILE, axis=0)
+        edge = np.arange(TILE, dtype=np.float32)
+        side = np.clip(edge / 7.0, 0, 1) * 0.42 + 0.58          # exposed faces in shade
+        if el:
+            kk *= side[:, None]
+        if er:
+            kk *= side[::-1][:, None]
+        if eb:
+            kk *= side[::-1][None, :]
+        px[...] = np.clip(px * kk[..., None], 0, 255).astype(np.uint8)
+        del px
+        surf = pygame.Surface((TILE + 8, TILE + STRIP_TOP), pygame.SRCALPHA)
+        surf.blit(tile, (4, STRIP_TOP))
+        ink = (*mul(self.soil(), 0.35), 255)
+        if el:
+            pygame.draw.line(surf, ink, (4, STRIP_TOP), (4, STRIP_TOP + TILE))
+        if er:
+            pygame.draw.line(surf, ink, (TILE + 3, STRIP_TOP), (TILE + 3, STRIP_TOP + TILE))
+        if eb:
+            pygame.draw.line(surf, ink, (4, STRIP_TOP + TILE - 1), (TILE + 3, STRIP_TOP + TILE - 1))
+        if top:
+            surf.blit(self.strip(), (4, 0), ((c % 16) * TILE, 0, TILE, 42))
+            caps = self._caps()
+            if el:
+                surf.blit(caps[0], (0, STRIP_TOP - 8))
+            if er:
+                surf.blit(caps[1], (TILE - 6, STRIP_TOP - 8))
+        hit = self.cache[key] = (_fin(surf), -4, -STRIP_TOP)
+        return hit
+
+    def decor(self):
+        """Leafy clumps that sit on the grass here and there."""
+        if "decor" not in self.cache:
+            out = []
+            top = self.th["ground_top"]
+            leaf = mix(top, (60, 150, 50), 0.3)
+            for v in range(4):
+                rng = random.Random(_hash(self.name, "decor", v))
+                big = v >= 2                      # two little sprigs, two bushes
+                W, H = (72, 42) if big else (50, 30)
+                cv = Canvas(W, H)
+                leaves = []
+                spread, reach = (22, 26) if big else (12, 17)
+                for i in range(rng.randint(11, 15) if big else rng.randint(7, 9)):
+                    bx = W / 2 + rng.uniform(-spread, spread)
+                    ang = -math.pi / 2 + (bx - W / 2) / spread * 0.9 + rng.uniform(-0.3, 0.3)
+                    ln = rng.uniform(0.45, 1.0) * reach * (1 - 0.35 * abs(bx - W / 2) / spread)
+                    leaves.append((bx + math.cos(ang) * ln * 0.5, H - 3 + math.sin(ang) * ln,
+                                   rng.uniform(5.0, 7.5) if big else rng.uniform(4.0, 5.6),
+                                   ang, rng.uniform(0.82, 1.15)))
+                leaves.sort(key=lambda l: l[1])     # far (high) leaves first
+                for (lx, ly, lr, ang, tone) in leaves:
+                    # a rounded leaf, shading darker towards the bottom of the bush
+                    depth = 0.78 + 0.3 * (1 - (ly / H))
+                    cv.part(lambda s, c, lx=lx, ly=ly, lr=lr, ang=ang:
+                            ellipse(s, c, (lx, ly), lr * 1.18, lr * 0.92, ang + math.pi / 2),
+                            mul(leaf, tone * depth), ink=mul(leaf, 0.42), ow=0.6, spec=0.3)
+                    cv.flat(lambda s, lx=lx, ly=ly, lr=lr, ang=ang, tone=tone:
+                            thick(s, mul(leaf, 0.7 * tone),
+                                  [(lx - math.cos(ang) * lr * 0.6, ly - math.sin(ang) * lr * 0.6),
+                                   (lx + math.cos(ang) * lr * 0.6, ly + math.sin(ang) * lr * 0.6)],
+                                  0.5))
+                out.append(cv.done())
+            self.cache["decor"] = out
+        return self.cache["decor"]
+
+    # ---------- blocks ----------
+    def brick(self, c):
+        key = ("brick", c % 2)
+        if key not in self.cache:
+            if "brickpair" not in self.cache:
+                rng = random.Random(_hash(self.name, "brick"))
+                cv = Canvas(160, 40)
+                base, line = self.th["brick"], self.th["brick_line"]
+                cv.flat(lambda s: rrect(s, mul(line, 0.8), 0, 0, 160, 40, 0))
+                for row in (0, 1):
+                    off = 0 if row == 0 else -20
+                    for b in range(5):
+                        x = off + b * 40
+                        tone = 0.92 + 0.16 * (_hash(self.name, x % 80, row) % 100) / 100
+                        cv.part(lambda s, col, x=x, row=row: rrect(s, col, x + 1.2, row * 20 + 1.2,
+                                                                   37.6, 17.6, 3),
+                                mul(base, tone), ink=None, bevel=3.5, spec=0.25)
+                cv.flat(lambda s: [circle(s, mul(base, rng.choice((0.8, 1.15))),
+                                          (rng.uniform(0, 160), rng.uniform(0, 40)), 0.6)
+                                   for _ in range(60)])
+                self.cache["brickpair"] = cv.done().subsurface((40, 0, 80, 40)).copy()
+            self.cache[key] = self.cache["brickpair"].subsurface(((c % 2) * 40, 0, 40, 40))
+        return self.cache[key]
+
+    def stone(self, c, r):
+        v = _hash(c, r) % 3
+        key = ("stone", v)
+        if key not in self.cache:
+            rng = random.Random(_hash(self.name, "stone", v))
+            base = self.th["stone"]
+            cv = Canvas(40, 40)
+            cv.part(lambda s, col: rrect(s, col, 0.6, 0.6, 38.8, 38.8, 4), base,
+                    ink=mul(base, 0.42), ow=0.8, bevel=6, spec=0.2)
+
+            def grain(s):
+                for _ in range(22):
+                    circle(s, mul(base, rng.choice((0.82, 1.12))),
+                           (rng.uniform(5, 35), rng.uniform(5, 35)), rng.uniform(0.5, 1.1))
+                x, y = rng.uniform(8, 20), rng.uniform(8, 16)
+                thick(s, mul(base, 0.68), [(x, y), (x + rng.uniform(3, 7), y + rng.uniform(3, 8)),
+                                           (x + rng.uniform(6, 12), y + rng.uniform(6, 12))], 0.7)
+            cv.flat(grain)
+            self.cache[key] = cv.done()
+        return self.cache[key]
+
+    def _block_face(self, used):
+        th = self.th
+        base = mix(th["block_edge"], (110, 76, 40), 0.35) if used else th["block"]
+        edge = mul(th["block_edge"], 0.7)
+        cv = Canvas(40, 40)
+        cv.part(lambda s, col: rrect(s, col, 0.8, 0.8, 38.4, 38.4, 6), base, ink=edge, ow=1.2,
+                bevel=7, spec=0.45 if not used else 0.15)
+        for (x, y) in ((6, 6), (34, 6), (6, 34), (34, 34)):
+            cv.part(lambda s, col, x=x, y=y: circle(s, col, (x, y), 2.0),
+                    mix(base, (255, 255, 255), 0.2) if not used else mul(base, 0.85),
+                    ink=mul(edge, 0.9), ow=0.5, spec=0.6)
+        if not used:
+            font = _font(31)
+            glyph = font.render("?", True, WHITE)
+            br = glyph.get_bounding_rect()
+            gx, gy = 20 * SS - (br.x + br.w / 2), 20.5 * SS - (br.y + br.h / 2)
+
+            def q(s, col):
+                s.blit(glyph, (gx, gy))
+            sh = pygame.Surface(cv.surf.get_size(), pygame.SRCALPHA)
+            g2 = glyph.copy()
+            g2.fill((90, 50, 0, 120), special_flags=pygame.BLEND_RGBA_MULT)
+            sh.blit(g2, (gx + 1.6 * SS, gy + 2.0 * SS))
+            cv.surf.blit(sh, (0, 0))
+            cv.part(q, (255, 250, 232), ink=mul(edge, 0.85), ow=1.0, bevel=2.2, spec=0.5)
+        return cv.done()
+
+    def qblock(self):
+        if "q" not in self.cache:
+            self.cache["q"] = self._block_face(False)
+        return self.cache["q"]
+
+    def used(self):
+        if "used" not in self.cache:
+            self.cache["used"] = self._block_face(True)
+        return self.cache["used"]
+
+    def shine(self, f):
+        """A glint sweeping across a ? block: frame f of 12."""
+        key = ("shine", f)
+        if key not in self.cache:
+            y, x = np.mgrid[0:TILE, 0:TILE].astype(np.float32)
+            pos = -16 + f * (TILE * 2 + 32) / 11.0
+            a = 150 * np.exp(-((x + y) / 1.414 - pos / 1.414) ** 2 / (2 * 3.5 ** 2))
+            corner = np.ones_like(a)
+            corner[:3, :3] = corner[:3, -3:] = corner[-3:, :3] = corner[-3:, -3:] = 0
+            a = (a * corner).astype(np.uint8)
+            self.cache[key] = _surf(np.full((TILE, TILE, 3), 255, np.uint8), a.T.copy())
+        return self.cache[key]
+
+    def water(self):
+        if "water" not in self.cache:
+            w = pygame.Surface((TILE, TILE), pygame.SRCALPHA)
+            w.fill((40, 120, 210, 96))
+            self.cache["water"] = _fin(w)
+        return self.cache["water"]
+
+    # ---------- pipes ----------
+    def pipe_parts(self, open_mouth):
+        key = ("pipe", open_mouth)
+        if key not in self.cache:
+            ink = np.array(mul(C_PIPE, 0.32), np.uint8)
+            body = _cyl(80, TILE, C_PIPE)
+            body[:2] = ink
+            body[-2:] = ink
+            body_s = _fin(_surf(body, np.full((80, TILE), 255, np.uint8)))
+            rim = _cyl(88, 20, mix(C_PIPE, (255, 255, 255), 0.06))
+            rim[:2], rim[-2:], rim[:, :2], rim[:, -2:] = ink, ink, ink, ink
+            ra = np.full((88, 20), 255, np.uint8)
+            for (cx, cy) in ((0, 0), (85, 0), (0, 17), (85, 17)):
+                ra[cx:cx + 3, cy:cy + 3] = 0
+            rim_s = pygame.Surface((88, 26), pygame.SRCALPHA)
+            rim_s.blit(_surf(rim, ra), (0, 6))
+            cv = Canvas(88, 14)
+            cv.part(lambda s, col: ellipse(s, col, (44, 7), 42.5, 5.2),
+                    mix(C_PIPE, (255, 255, 255), 0.12), ink=tuple(ink), ow=0.8, bevel=2)
+            if open_mouth:
+                cv.part(lambda s, col: ellipse(s, col, (44, 7.3), 35, 3.6), (8, 30, 16),
+                        ink=None, amb=0.9, spec=0.0)
+            else:
+                cv.part(lambda s, col: ellipse(s, col, (44, 7.2), 35, 3.4), mul(C_PIPE, 0.8),
+                        ink=None, bevel=1.5)
+            rim_s.blit(cv.done(), (0, 0))
+            self.cache[key] = (body_s, _fin(rim_s))
+        return self.cache[key]
+
+    # ---------- the end of a level ----------
+    def pole(self):
+        if "pole" not in self.cache:
+            col = np.clip(_cyl(6, TILE, (132, 150, 140), spec=0.7), 0, 255)
+            seg = _fin(_surf(col, np.full((6, TILE), 255, np.uint8)))
+            cv = Canvas(16, 16)
+            cv.part(lambda s, c: circle(s, c, (8, 8), 6), (246, 200, 70), ink=(130, 86, 10),
+                    ow=0.8, spec=0.8, shine=12)
+            self.cache["pole"] = (seg, cv.done())
+        return self.cache["pole"]
+
+    def castle(self):
+        if "castle" not in self.cache:
+            W, H = 140, 142
+            cv = Canvas(W, H)
+            bx, by = 70.0, H - 0.5
+            stone, roof, wood = (206, 182, 146), (210, 84, 62), (110, 66, 38)
+            ink = mul(stone, 0.4)
+            glow = (255, 214, 122)
+
+            def merlons(x0, x1, y, n, w=7.5, h=7):
+                for i in range(n):
+                    x = x0 + (x1 - x0 - w) * i / max(1, n - 1)
+                    cv.part(lambda s, c, x=x: rrect(s, c, x, y - h, w, h + 2, 1.5), stone,
+                            ink=ink, ow=0.9, bevel=2.5)
+            for tx in (bx - 52, bx + 52):
+                merlons(tx - 13, tx + 13, by - 80, 3)
+                cv.part(lambda s, c, tx=tx: rrect(s, c, tx - 13, by - 80, 26, 80, 2), stone,
+                        ink=ink, ow=1.0, bevel=5)
+            merlons(bx - 44, bx + 44, by - 62, 5)
+            cv.part(lambda s, c: rrect(s, c, bx - 46, by - 62, 92, 62, 2), stone, ink=ink,
+                    ow=1.0, bevel=5)
+            cv.part(lambda s, c: rrect(s, c, bx - 18, by - 98, 36, 42, 2), stone, ink=ink,
+                    ow=1.0, bevel=5)
+            cv.part(lambda s, c: poly(s, c, [(bx - 24, by - 96), (bx, by - 128), (bx + 24, by - 96)]),
+                    roof, ink=mul(roof, 0.4), ow=1.0, bevel=6)
+
+            def masonry(s):
+                dk = mul(stone, 0.8)
+                for (x0, x1, y0, y1) in ((bx - 46, bx + 46, by - 60, by), (bx - 65, bx - 39, by - 78, by),
+                                         (bx + 39, bx + 65, by - 78, by), (bx - 18, bx + 18, by - 96, by - 58)):
+                    yy, row = y0 + 9, 0
+                    while yy < y1 - 2:
+                        thick(s, dk, [(x0 + 2, yy), (x1 - 2, yy)], 0.5)
+                        xx = x0 + (9 if row % 2 else 3)
+                        while xx < x1 - 3:
+                            thick(s, dk, [(xx, yy - 9 + 1), (xx, yy - 1)], 0.5)
+                            xx += 12
+                        yy += 9
+                        row += 1
+                thick(s, (240, 236, 226), [(bx, by - 128), (bx, by - 140 + 4)], 0.8)
+                poly(s, (232, 70, 56), [(bx + 0.5, by - 136), (bx + 10, by - 133), (bx + 0.5, by - 130)])
+            cv.flat(masonry)
+            for (x, y, w, h) in ((bx - 31, by - 46, 9, 13), (bx + 22, by - 46, 9, 13),
+                                 (bx - 4.5, by - 88, 9, 13), (bx - 56.5, by - 66, 9, 13),
+                                 (bx + 47.5, by - 66, 9, 13)):
+                cv.part(lambda s, c, x=x, y=y, w=w, h=h: rrect(s, c, x, y, w, h, 4.5), glow,
+                        ink=ink, ow=0.9, amb=0.8)
+            cv.part(lambda s, c: rrect(s, c, bx - 13, by - 32, 26, 34, 13), wood, ink=ink,
+                    ow=1.0, bevel=4)
+            cv.flat(lambda s: [thick(s, mul(wood, 0.7), [(bx + dx, by - 28), (bx + dx, by - 1)], 0.6)
+                               for dx in (-6, 0, 6)])
+            self.cache["castle"] = cv.done()
+        return self.cache["castle"]
+
+    # ---------- the blurred leaves in front of everything ----------
+    def foreground(self):
+        if "fg" in self.cache:
+            return self.cache["fg"]
+        fg = None
+        if self.style == "grass" and cv2 is not None:
+            W, H, pad = 1600, 190, 140
+            rng = random.Random(_hash(self.name, "fg"))
+            top = self.th["ground_top"]
+            if self.style == "snow":
+                base = (196, 212, 232)
+            else:
+                base = mix(top, (34, 96, 40), 0.45)
+            surf = pygame.Surface((W + 2 * pad, H), pygame.SRCALPHA)
+            x = rng.uniform(0, 80)
+            clumps = []
+            while x < W - 60:
+                clumps.append((x, rng.uniform(95, 165), rng.uniform(70, 120)))
+                x += rng.uniform(190, 360)
+
+            def leaf(cx, cy, ln, wd, ang, col):
+                """A broad pointed leaf from its base, with a midrib."""
+                ca, sa = math.cos(ang), math.sin(ang)
+                pts = []
+                for i in range(13):
+                    t = i / 12
+                    half = wd * math.sin(math.pi * t) ** 0.8
+                    pts.append((t * ln, -half))
+                for i in range(11, 0, -1):
+                    t = i / 12
+                    half = wd * math.sin(math.pi * t) ** 0.8
+                    pts.append((t * ln, half))
+                for dx in (-W, 0, W):
+                    tp = [(cx + dx + pad + px * ca - py * sa, cy + px * sa + py * ca) for px, py in pts]
+                    pygame.draw.polygon(surf, (*col, 255), tp)
+                    pygame.draw.line(surf, (*mul(col, 0.7), 255), tp[0], tp[12], 3)
+
+            for cx, ch, cw in clumps:
+                for i in range(rng.randint(14, 20)):
+                    # leaves fan up and out from the clump's root below the screen
+                    ang = -math.pi / 2 + rng.uniform(-1.15, 1.15)
+                    ln = rng.uniform(0.55, 1.0) * ch * (1 - 0.3 * abs(ang + math.pi / 2))
+                    tone = rng.uniform(0.7, 1.15)
+                    leaf(cx + rng.uniform(-cw, cw) * 0.35, H + 12, ln, rng.uniform(16, 26),
+                         ang, mul(base, tone))
+            rgb = pygame.surfarray.array3d(surf).astype(np.float32)
+            a = pygame.surfarray.array_alpha(surf).astype(np.float32) / 255.0
+            pre = rgb * a[..., None]
+            pre = cv2.GaussianBlur(pre, (0, 0), 4.5)
+            a = cv2.GaussianBlur(a, (0, 0), 4.5)
+            rgb = pre / np.maximum(a[..., None], 1e-3)
+            rgb = np.clip(rgb * 0.78, 0, 255).astype(np.uint8)
+            a = np.clip(a * 255, 0, 255).astype(np.uint8)
+            full = _surf(rgb, a)
+            fg = _fin(full.subsurface((pad, 0, W, H)).copy())
+        self.cache["fg"] = fg
+        return fg
+
+
+_TILESETS = {}
+
+
+def tileset(name, th):
+    ts = _TILESETS.get(name)
+    if ts is None:
+        ts = _TILESETS[name] = TileSet(name, th)
+    return ts
+
+
+_FONTS = {}
+
+
+def _font(px):
+    if px not in _FONTS:
+        if not pygame.font.get_init():
+            pygame.font.init()
+        f = None
+        for name in ("arialroundedmtbold", "arialrounded", "verdanabold", "arialblack", "arial"):
+            try:
+                f = pygame.font.SysFont(name, px * SS, bold=True)
+                if f:
+                    break
+            except Exception:
+                f = None
+        _FONTS[px] = f or pygame.font.Font(None, px * SS)
+    return _FONTS[px]
+
+
+# ==========================================
+# DRAWING A LEVEL'S TILES
+# ==========================================
+def draw_tile(ts, s, level, ch, x, y, c, r, now, extras):
+    """Draw one tile the HD way. False if this tile is not covered here."""
+    if ch == LV.GROUND:
+        _ground(ts, s, level, x, y, c, r, extras)
+    elif ch == LV.BRICK:
+        s.blit(ts.brick(c), (x, y))
+    elif ch == LV.STONE:
+        s.blit(ts.stone(c, r), (x, y))
+    elif ch in LV.QBLOCKS:
+        s.blit(ts.qblock(), (x, y))
+        t = (now * 0.9 + c * 0.37) % 2.4         # a glint sweeps across now and then
+        if t < 0.55:
+            s.blit(ts.shine(int(t / 0.55 * 12) % 12), (x, y))
+    elif ch == LV.USED:
+        s.blit(ts.used(), (x, y))
+    elif ch in PIPES:
+        start = c
+        while level.tile_at(start - 1, r) in PIPES:
+            start -= 1
+        half = (c - start) % 2
+        body, rim = ts.pipe_parts(ch in (LV.PIPE_IN, LV.EXIT))
+        s.blit(body, (x, y), (half * 40, 0, 40, TILE))
+        if level.tile_at(c, r - 1) not in PIPES:
+            s.blit(rim, (x - 4 + half * 4, y - 6), (half * 44, 0, 44, 26))
+    elif ch == LV.COIN:
+        spr = coin(int(now * 12 + c * 3))
+        bob = math.sin(now * 3 + c) * 2.5
+        s.blit(spr, (x + (TILE - spr.get_width()) // 2, int(y + (TILE - spr.get_height()) / 2 + bob)))
+    elif ch == LV.POLE:
+        seg, ball = ts.pole()
+        s.blit(seg, (x + TILE // 2 - 3, y))
+        if level.tile_at(c, r - 1) != LV.POLE:
+            _flag(s, x + TILE // 2 + 3, y + 4, now)
+            s.blit(ball, (x + TILE // 2 - 8, y - 12))
+    elif ch == LV.WATER and ts.painted:
+        # See-through, so the painting shows: a tint, and a bright rippling line
+        # on top. In the swimming levels the painting is already underwater, so
+        # only the surface is drawn.
+        surface = level.tile_at(c, r - 1) != LV.WATER
+        if surface or ts.name != LV.THEME_WATER:
+            s.blit(ts.water(), (x, y))
+        if surface:
+            wob = math.sin(now * 2 + c * 0.5) * 2
+            pygame.draw.line(s, (190, 230, 255), (x, y + wob), (x + TILE, y + wob), 2)
+    elif ch == LV.CASTLE:
+        spr = ts.castle()
+        s.blit(spr, (x + TILE // 2 - spr.get_width() // 2, y + TILE - spr.get_height()))
+    else:
+        return False
+    return True
+
+
+def _flag(s, px, py, now):
+    """A pennant with a forked tail, waving."""
+    n = 10
+    top, bot = [], []
+    for i in range(n + 1):
+        t = i / n
+        wave = math.sin(now * 4.2 - t * 5.0) * 3.0 * t
+        top.append((px + 44 * t, py + 2 + 6 * t + wave))
+        bot.append((px + 44 * t, py + 30 - 6 * t + wave))
+    tip = (px + 34, py + 16 + math.sin(now * 4.2 - 3.9) * 2.6)
+    pts = top + [tip] + bot[::-1]
+    ipts = [(int(round(a)), int(round(b))) for a, b in pts]
+    gfx.filled_polygon(s, ipts, (250, 244, 232))
+    lower = [(int(round(a)), int(round(b))) for a, b in
+             [((p[0] + q[0]) / 2, (p[1] + q[1]) / 2) for p, q in zip(top, bot)] + [tip] + bot[::-1]]
+    gfx.filled_polygon(s, lower, (226, 218, 204))
+    gfx.aapolygon(s, ipts, (120, 110, 100))
+    cx, cy = px + 14, py + 16 + math.sin(now * 4.2 - 1.6) * 1.0
+    gfx.filled_circle(s, int(cx), int(cy), 6, (64, 168, 84))
+    gfx.aacircle(s, int(cx), int(cy), 6, (30, 100, 50))
+    gfx.filled_polygon(s, [(int(cx - 3), int(cy + 2)), (int(cx), int(cy - 4)), (int(cx + 3), int(cy + 2))],
+                       (220, 250, 210))
+
+
+def _depth(level, c, r):
+    d = 0
+    while d < 6 and level.tile_at(c, r - d - 1) == LV.GROUND:
+        d += 1
+    return d
+
+
+def _ground(ts, s, level, x, y, c, r, extras, below=False):
+    rows = len(level.rows)
+    if below:                                  # the cliff under the bottom row
+        rr = rows - 1
+        depth = _depth(level, c, rr) + (r - rr)
+        top, eb = False, False
+    else:
+        rr = r
+        depth = _depth(level, c, r)
+        top = depth == 0
+        eb = r + 1 < rows and level.tile_at(c, r + 1) not in level.solids
+    el = c > 0 and level.tile_at(c - 1, rr) not in level.solids
+    er = c + 1 < level.cols and level.tile_at(c + 1, rr) not in level.solids
+    surf, dx, dy = ts.ground_tile(c, depth, top, el, er, eb)
+    s.blit(surf, (x + dx, y + dy))
+    if top and ts.style == "grass" and extras is not None:
+        h = _hash("decor", level.name if hasattr(level, "name") else "", c, r)
+        clear = all(level.tile_at(c + d, r - 1) == LV.EMPTY for d in (-1, 0, 1))
+        if clear and h % 4 == 0 and not el and not er:
+            spr = ts.decor()[(h >> 4) % 4]
+            extras.append((spr, x + TILE // 2 - spr.get_width() // 2 + ((h >> 8) % 17) - 8,
+                           y - spr.get_height() + 9))
+
+
+def draw_below(ts, s, level, first, last, ox, top_y, screen_h):
+    """Carry the ground down to the bottom of the screen, so a level stands on a
+    cliff of earth rather than floating over sky."""
+    rows = len(level.rows)
+    y = top_y + rows * TILE
+    r = rows
+    while y < screen_h:
+        for c in range(first, last):
+            if level.tile_at(c, rows - 1) == LV.GROUND:
+                _ground(ts, s, level, c * TILE - ox, y, c, r, None, below=True)
+        y += TILE
+        r += 1
+
+
+def draw_foreground(ts, s, ox, screen_h):
+    fg = ts.foreground()
+    if fg is None:
+        return
+    w = fg.get_width()
+    x = -((ox * FG_PARALLAX) % w)
+    y = screen_h - fg.get_height() + 40
+    while x < s.get_width():
+        s.blit(fg, (int(x), y))
+        x += w
