@@ -115,8 +115,11 @@ paintings but still use the old pixel enemies.
   and cached; drawing a frame costs about 1 ms.
 - **The hero is Aiden himself**, drawn as a cartoon from a photo: curly brown hair, a big
   grin, his blue, cream and grey striped jumper, dinosaur pyjamas and blue trainers,
-  with walk, jump, fall, duck and swim poses. Reference photos go in `art/heros/`,
-  which git ignores, so they never reach GitHub.
+  a red baseball cap with a stitched **A**, and a red superhero cape that flaps as he
+  runs, streams out when he jumps and rests on the ground when he ducks. He has walk,
+  jump, fall, duck and swim poses. Other outfits (a football kit, an explorer with a
+  backpack) are in `HERO_LOOKS` in `hd_art.py`; `HERO_LOOK` picks one. Reference photos
+  go in `art/heros/`, which git ignores, so they never reach GitHub.
   The walker you stomp is a grumpy **acorn**, and the plants in the pipes are
   **snapping trap-plants**. Sizes follow the same hitboxes, so nothing about play changed.
 - **Ground** has a grass edge with blades, little flowers and leafy clumps, earth with
