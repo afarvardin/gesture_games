@@ -74,6 +74,16 @@ The castles also have **cinder bats**, which flutter as a warning and then dive
 through head height in a fixed arc (burn them or step aside), and the World 6
 highlands have **springboards** that throw you up to coin arcs out of normal reach.
 
+**Smashers** (Aiden's idea, from his picture) hang on chains in 1-1, in the 4-2 cave
+and twice in 8-3: carved stones with glowing eyes. Come within two and a half tiles
+and one shudders and glares (the tell), then drops like a stone, jolting the screen
+and flattening anything under it; it sits a moment, then hauls itself back up slowly,
+and that climb is when you run underneath. Running, you can also just beat it
+through. Creatures keep a couple of tiles clear of one, so you never face both at
+once. The level builder refuses a smasher with anything to jump or walk off just
+before it, or inside a pit's landing corridor, since either would drop you under it in
+mid-air where you cannot stop.
+
 ## Music
 
 Every level has its own tune, and so do the boss arenas, the bonus rooms and the
@@ -142,6 +152,7 @@ leaves in front. All eight worlds are done: every level, bonus room and boss are
   | bullet | an iron **cannonball** trailing smoke |
   | skeleton, bat | a skeleton and its heap of bones, a **cinder bat** |
   | lifts | wooden platforms (stone ones in the castles) |
+  | smasher | a mossy **carved stone on chains** (Aiden's idea): dozing, wide-eyed, then glaring |
 
   The four castle bosses keep their own drawing from before; it already fits.
 - **Ground** has a grass edge with blades, little flowers and leafy clumps (snow, sand or

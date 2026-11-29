@@ -112,6 +112,8 @@ LANDING_CLEAR = 8          # tiles PAST a pit that stay free of enemies. A runni
                            # jump covers ~7 tiles, so an enemy just beyond a pit is
                            # standing exactly where the player comes down -- and
                            # landing flat-footed beside one is a death, not a stomp.
+SMASHER_APPROACH = 5       # tiles before a smasher that must be open ground: see
+                           # Builder.smasher for why
 
 
 class Builder:
@@ -319,6 +321,40 @@ class Builder:
             self.g[r][col] = CANNON
         self.no_reach.add((col, top))
         self.enemies.append((col, top, f"cannon:{face}"))
+        return self
+
+    def smasher(self, col, top=3):
+        """A carved stone hanging on chains over columns col and col+1 (Aiden's
+        idea). It drops when the hero comes within reach and climbs back slowly.
+
+        Where it may hang is the whole of its fairness. It needs a clear drop to a
+        solid floor and no pit beside it -- and an open, flat approach. Anything
+        you could jump or walk off just before it (a pipe, a shelf, the landing
+        corridor past a pit) would put you under it in mid-air, where you cannot
+        stop, so call this after the rest of the level is placed.
+        """
+        cols = (col, col + 1)
+        self._assert_clear_of_gaps(cols, "smasher")
+        for c in cols:
+            for r in range(top, FLOOR):
+                if self.g[r][c] not in (EMPTY, COIN):
+                    self.problems.append(f"smasher at {col}: '{self.g[r][c]}' at ({c},{r}) "
+                                         f"is in its drop")
+                    break
+            if self.g[FLOOR][c] not in SOLID:
+                self.problems.append(f"smasher at {col} would land on '{self.g[FLOOR][c]}'")
+        for g in self.gaps:
+            if 0 < col - g <= LANDING_CLEAR + SMASHER_APPROACH:
+                self.problems.append(f"smasher at {col} is {col - g} tile(s) past the pit "
+                                     f"at {g}: a jump across would land you under it")
+                break
+        blocked = [(c, r) for c in range(max(0, col - SMASHER_APPROACH), col)
+                   for r in range(top, FLOOR) if self.g[r][c] in SOLID]
+        if blocked:
+            c, r = blocked[0]
+            self.problems.append(f"smasher at {col}: '{self.g[r][c]}' at ({c},{r}) is on its "
+                                 f"approach; stepping off it would drop you under the stone")
+        self.enemies.append((col, top + 1, "smasher"))
         return self
 
     def lakitu(self, col):
@@ -589,6 +625,7 @@ def w1_1():
     b.pipe(108, height=2)
     b.flag(112)
     b.piranha(108)
+    b.smasher(10)                        # Aiden's smasher, met on open ground
     return b.build()
 
 
@@ -1028,6 +1065,7 @@ def w4_2():
     b.enemy(108, "koopa")
     b.pipe(114, height=3)
     b.axe(120)
+    b.smasher(56)                        # a crusher hung from the cave roof
     return b.build()
 
 
@@ -1677,6 +1715,8 @@ def w8_3():
     b.gem(6, 30)
     b.gem(6, 78)
     b.gem(7, 130)
+    b.smasher(21)                        # two smashers in the volcano world
+    b.smasher(47)
     return b.build()
 
 

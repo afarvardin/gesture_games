@@ -186,6 +186,23 @@ SKELETON_CLEAR = 1.6 * TILE       # it will not stand up with you this close --
                                   # rising into the player is a hit they could not
                                   # see coming, so it waits, still rattling
 GROW_PAUSE = 0.35                 # s of freeze while growing/shrinking
+# A smasher (Aiden's idea): a carved stone hanging on chains. It drops when you
+# come within reach, so the timing is the whole game: from the tell to the floor
+# takes about 0.86 s. Walking in at the edge of its reach you have ~0.45 s to
+# stop; running, you are through before it lands. Its climb back is the window.
+SMASHER_W, SMASHER_H = 72, 72     # px: two tiles wide, nearly two tall
+SMASHER_REACH = 2.5 * TILE        # px either side of it where you set it off
+SMASHER_SHAKE = 0.5               # s it shudders before it drops: the tell
+SMASHER_GRAVITY = 1.3             # px/frame^2 as it drops
+SMASHER_MAX_FALL = 20.0
+SMASHER_REST = 0.7                # s it sits where it landed
+SMASHER_RISE = 1.5                # px/frame back up: slow, so you can get under
+SMASHER_COOLDOWN = 0.8            # s at the top before it will drop again
+SMASHER_JOLT = 0.3                # s the screen shakes when it lands
+SMASHER_WARY = 2 * TILE           # px creatures keep from it: room to step out
+                                  # from under it before you meet one
+WALKERS = ("goomba", "koopa", "buzzy", "spiny", "skeleton")
+C_DUST = (198, 184, 158)
 HURT_INVULN = 1.6                 # s of invulnerability after being shrunk
 BUMP_TIME = 0.18                  # s of block bump animation
 RESPAWN_PAUSE = 1.1
@@ -1331,6 +1348,13 @@ class Enemy:
             self.timer = now + 0.8 + (x % 11) * 0.13
             self.target_y = 0.0
             self.inked = False                   # has burst on death
+        if kind == "smasher":
+            self.W, self.H = SMASHER_W, SMASHER_H
+            self.sm_state = "wait"               # wait -> shake -> fall -> land -> rise
+            self.sm_t0 = -99.0
+            self.landed_now = False              # the game jolts the screen
+            self.target_y = 0.0
+            self.floor_y = None                  # where it lands, found on first use
         if kind == "bat":
             self.H = 24
             self.bat_state = "hang"              # hang -> wake -> swoop -> hang
@@ -1362,7 +1386,7 @@ class Enemy:
     def fireproof(self):
         """Buzzy beetles shrug off fireballs -- that is the whole point of them."""
         return self.kind in ("buzzy", "podoboo", "firebar", "lift_v", "lift_h",
-                             "cannon", "lakitu")
+                             "cannon", "lakitu", "smasher")
 
     @property
     def armoured(self):
@@ -1406,6 +1430,10 @@ class Enemy:
             self.dying -= dt
             if self.dying <= 0:
                 self.alive = False
+            return
+
+        if self.kind == "smasher":
+            self.update_smasher(level, now)
             return
 
         if self.is_platform:
@@ -1661,6 +1689,41 @@ class Enemy:
             self.vx = -self.vx
             self.x += self.vx * 2
 
+    def update_smasher(self, level, now):
+        """Hang until the hero comes within reach below, shudder (the tell),
+        drop like a stone, sit, then climb back slowly."""
+        if self.floor_y is None:
+            cols = (int((self.x + 4) // TILE), int((self.x + self.W - 4) // TILE))
+            r = int(self.home_y // TILE)
+            while r < len(level.rows) and not any(level.tile_at(c, r) in level.solids
+                                                  for c in cols):
+                r += 1
+            self.floor_y = float(r * TILE)
+        st = self.sm_state
+        if st == "wait":
+            hx = self.target_x + Hero.W * 0.5            # the hero's middle
+            near = (self.x - SMASHER_REACH < hx < self.x + self.W + SMASHER_REACH
+                    and self.target_y > self.y)           # and below it
+            if near and now - self.sm_t0 >= SMASHER_COOLDOWN:
+                self.sm_state, self.sm_t0 = "shake", now
+        elif st == "shake":
+            if now - self.sm_t0 >= SMASHER_SHAKE:
+                self.sm_state, self.vy = "fall", 0.0
+        elif st == "fall":
+            self.vy = min(self.vy + SMASHER_GRAVITY, SMASHER_MAX_FALL)
+            self.y += self.vy
+            if self.y >= self.floor_y:
+                self.y, self.vy = self.floor_y, 0.0
+                self.sm_state, self.sm_t0 = "land", now
+                self.landed_now = True
+        elif st == "land":
+            if now - self.sm_t0 >= SMASHER_REST:
+                self.sm_state = "rise"
+        else:
+            self.y = max(self.home_y, self.y - SMASHER_RISE)
+            if self.y <= self.home_y:
+                self.sm_state, self.sm_t0 = "wait", now
+
     def stomped(self, now=0.0):
         """Returns True if the stomp killed it outright."""
         if self.kind == "skeleton":
@@ -1907,6 +1970,7 @@ class Game:
         HD.prewarm()                     # the lit character art, built once
         HC.prewarm()                     # and every enemy's
         self.sky_cache = {}
+        self.shake_until = 0.0           # a smasher's landing jolts the view
         self.mk_cache = {}               # boss frames, by (mouth, glow) step
         self.music = MU.Music(enabled=audio)
         self.boss_music = False          # inside a boss arena
@@ -2037,6 +2101,21 @@ class Game:
         self._pipe_target = dest
         self._toast("down the pipe...", now, PIPE_TRAVEL)
         return True
+
+    def smasher_landed(self, e, now):
+        """Thud: the screen jolts, dust flies off both sides, and whatever it
+        came down on is flattened."""
+        self.shake_until = now + SMASHER_JOLT
+        er = e.rect()
+        for x0 in (er.left + 4, er.right - 4):
+            self.fx.burst(x0, er.bottom - 4, now, (C_DUST, (170, 156, 132), (226, 216, 196)),
+                          n=10, speed=170, life=0.55, size=5, grav=FX_GRAVITY * 0.5, up=150)
+        for o in self.enemies:
+            if (o is not e and o.alive and o.dying <= 0 and not o.armoured
+                    and o.kind not in ("firebar", "cannon", "lift_v", "lift_h", "smasher",
+                                       "piranha", "podoboo", "bullet")
+                    and o.rect().colliderect(er)):
+                o.dying = 0.25
 
     def warm_art(self):
         """Build the current level's lit tiles now, during the load, not mid-run."""
@@ -2404,11 +2483,28 @@ class Game:
             it.update(self.level, dt)
         self.items = [it for it in self.items if it.alive]
         spawned = []
+        smashers = [e for e in self.enemies if e.kind == "smasher"]
         for e in self.enemies:
-            if e.kind in ("lakitu", "skeleton", "bat", "piranha", "octopus"):
+            if e.kind in ("lakitu", "skeleton", "bat", "piranha", "octopus", "smasher"):
                 e.target_x = self.hero.x
                 e.target_y = self.hero.y          # feet
             e.update(self.level, dt, now)
+            if e.kind == "smasher" and e.landed_now:
+                e.landed_now = False
+                self.smasher_landed(e, now)
+            if smashers and e.kind in WALKERS and e.dying <= 0 and e.vx:
+                # Creatures keep clear of a smasher: they turn back a couple of
+                # tiles short of it. Otherwise one waits at the edge while you are
+                # under the stone, and stomping it means jumping into the stone --
+                # two things at once is not a fair fight.
+                er = e.rect()
+                for sm in smashers:
+                    toward = (e.vx > 0) == (er.centerx < sm.x + sm.W * 0.5)
+                    if toward and er.right > sm.x - SMASHER_WARY \
+                            and er.left < sm.x + sm.W + SMASHER_WARY and er.bottom > sm.y:
+                        e.vx = -e.vx
+                        e.x += e.vx * 3
+                        break
             if e.quake_now:
                 # Two shockwaves out along the floor, one each way, low enough
                 # that any jump clears them.
@@ -2584,7 +2680,8 @@ class Game:
                 # Untouchable: anything you can beat, you beat by walking into it.
                 # Hazards (firebars, podoboos, cannons) and the boss just do not
                 # hurt you -- gold is not a way to skip the last fight.
-                if not e.armoured and e.kind not in ("firebar", "podoboo", "cannon"):
+                if not e.armoured and e.kind not in ("firebar", "podoboo", "cannon",
+                                                     "smasher"):
                     e.dying = 0.25
                     self.score += 200
                     self.fx.burst(er.centerx, er.centery, now, MUSH_FX["gold"] + (C_SPARK,),
@@ -2796,6 +2893,8 @@ class Game:
         th = THEMES[self.level.theme]
         self.draw_sky(th)
         ox = int(self.cam_x)
+        if now < self.shake_until:            # a smasher just landed
+            ox += int(math.sin(now * 95) * 6 * (self.shake_until - now) / SMASHER_JOLT)
         self.draw_background(th, ox, now)
         self.draw_tiles(th, ox, now)
         self.draw_loop_gates(ox, now)
@@ -3370,6 +3469,9 @@ class Game:
             if e.kind == "bat":
                 self.draw_bat(e, r, ox, now)
                 continue
+            if e.kind == "smasher":
+                self.draw_smasher(e, r, ox, now)
+                continue
             if e.kind == "goomba":
                 self.draw_acorn(e, r, ox, now)
                 continue
@@ -3523,6 +3625,29 @@ class Game:
         y = (r.bottom + HUD_H - spr.get_height() if grounded
              else r.centery + HUD_H - spr.get_height() // 2)
         s.blit(spr, (r.centerx - ox - spr.get_width() // 2, y))
+
+    def draw_smasher(self, e, r, ox, now):
+        """Chains up to the sky (or the cave roof), its shadow on the floor where it
+        will land, and the stone itself: calm, wide-eyed and shaking, or furious."""
+        s = self.screen
+        st = e.sm_state
+        if e.floor_y is not None:             # the shadow darkens as it comes down
+            k = 1.0 - min(1.0, (e.floor_y - r.bottom) / max(1.0, e.floor_y - e.home_y))
+            sh = HD.shadow(int(r.w * (0.75 + 0.35 * k))).copy()
+            sh.set_alpha(int(110 + 145 * k))
+            s.blit(sh, (r.centerx - ox - sh.get_width() // 2,
+                        int(e.floor_y) + HUD_H - sh.get_height() // 2 - 1))
+        jit = (int(now * 40) % 3 - 1) * 2 if st == "shake" else 0
+        link = HC.chain()
+        roof = (2 * TILE if self.level.data.get("ceiling") else 0) + HUD_H
+        for cx in (r.left + 14, r.right - 14):
+            y = r.top + HUD_H + 2
+            while y > roof:
+                y -= link.get_height() - 2
+                s.blit(link, (cx - ox - link.get_width() // 2 + jit, y))
+        face = {"shake": "alert", "fall": "angry", "land": "angry"}.get(st, "calm")
+        spr = HC.smasher(face)
+        s.blit(spr, (r.centerx - ox - spr.get_width() // 2 + jit, r.bottom + HUD_H - 78))
 
     def draw_bat(self, e, r, ox, now):
         """A cinder bat: hanging, waking (frantic), or swooping with an ember glow."""

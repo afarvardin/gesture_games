@@ -18,6 +18,8 @@ hitbox from platformer.py, but has a look of its own that fits the painted world
     skeleton  a skeleton, and the heap of bones it falls into
     bat       a cinder bat
     lifts     wooden platforms (stone ones in the castles)
+    smasher   a mossy carved stone on chains (Aiden's idea): it glares, shudders,
+              drops, and hauls itself back up
 
 Sprites face left (the way enemies set off); callers ask for the flipped one.
 """
@@ -652,6 +654,79 @@ def lift(n_tiles, stone=False):
     return _cached(("lift", n_tiles, stone), build)
 
 
+# ==========================================
+# SMASHER (from Aiden's picture, in our own carving)
+# ==========================================
+SM_STONE, SM_INK, SM_MOSS = (152, 152, 140), (50, 50, 48), (98, 152, 70)
+SM_EYE = {"calm": (255, 184, 64), "alert": (255, 236, 130), "angry": (255, 120, 40)}
+
+
+def _smasher(face):
+    """72 px of carved stone on an 84 px canvas (6 px spare round it). Its look
+    tells you what it is about to do: dozing, wide-eyed (it shudders), furious."""
+    cv = Canvas(84, 84)
+    x0, y0, sz = 6.0, 6.0, 72.0
+    cv.part(lambda s_, c: rrect(s_, c, x0, y0, sz, sz, 9), SM_STONE, ink=SM_INK, ow=1.1,
+            bevel=8, spec=0.25)
+    cv.part(lambda s_, c: rrect(s_, c, x0 + 7, y0 + 9, sz - 14, sz - 16, 6), mul(SM_STONE, 0.9),
+            ink=None, bevel=3, amb=0.55)
+    cv.flat(lambda s_: [thick(s_, mul(SM_STONE, 0.62), line, 0.8) for line in (
+        [(x0 + 9, y0 + 52), (x0 + 13, y0 + 57), (x0 + 11, y0 + 63)],
+        [(x0 + 62, y0 + 12), (x0 + 58, y0 + 18), (x0 + 61, y0 + 22)],
+        [(x0 + 50, y0 + 64), (x0 + 55, y0 + 60)])])
+    # moss along the top, and the iron rings the chains hold
+    cv.part(lambda s_, c: [circle(s_, c, (x0 + 8 + k * 7.6, y0 + 2 + (k % 3) * 1.4), 4.2 + (k % 2) * 1.3)
+                           for k in range(8) if k not in (1, 7)], SM_MOSS, ink=mul(SM_MOSS, 0.45),
+            ow=0.7, spec=0.2)
+    for rx in (x0 + 14, x0 + sz - 14):
+        cv.part(lambda s_, c, rx=rx: (circle(s_, c, (rx, y0 + 1), 4.2),
+                                      circle(s_, (0, 0, 0, 0), (rx, y0 + 1), 2.2)),
+                (128, 132, 142), ink=(40, 40, 46), ow=0.7, spec=0.7)
+    eye = SM_EYE[face]
+    open_ = {"calm": 2.2, "alert": 6.0, "angry": 3.6}[face]
+    slant = {"calm": 1.5, "alert": 3.0, "angry": 6.5}[face]
+    # glowing eyes in carved sockets, brows of stone over them
+    for ex, side in ((x0 + 22, 1), (x0 + 50, -1)):      # brows low on the inside: a glare
+        cv.part(lambda s_, c, ex=ex: rrect(s_, c, ex - 9, y0 + 24, 18, 13, 5), (34, 30, 30),
+                ink=None, bevel=2, amb=0.9)
+        cv.soft(lambda s_, ex=ex: circle(s_, (*eye, 70), (ex, y0 + 31), 9))
+        cv.part(lambda s_, c, ex=ex: ellipse(s_, c, (ex, y0 + 31), 6.5, open_), eye, ink=None,
+                amb=0.95, spec=0.6)
+        cv.part(lambda s_, c, ex=ex, side=side:
+                thick(s_, c, [(ex - 10 * side, y0 + 18), (ex + 9 * side, y0 + 18 + slant)], 4.2),
+                mul(SM_STONE, 1.1), ink=SM_INK, ow=0.8, bevel=2)
+    # a carved grimace with square teeth
+    mh = {"calm": 7.0, "alert": 11.0, "angry": 15.0}[face]
+    cv.part(lambda s_, c: rrect(s_, c, x0 + 15, y0 + 46, 42, mh, 3.5), (36, 30, 30), ink=SM_INK,
+            ow=0.8, bevel=2, amb=0.9)
+    teeth = mul(SM_STONE, 1.18)
+    for k in range(5):
+        tx = x0 + 17.5 + k * 8
+        cv.part(lambda s_, c, tx=tx: rrect(s_, c, tx, y0 + 46.5, 6.4, min(4.5, mh * 0.45), 1),
+                teeth, ink=None, bevel=1, amb=0.7)
+        if mh > 9:
+            cv.part(lambda s_, c, tx=tx: rrect(s_, c, tx, y0 + 46 + mh - 4.4, 6.4, 4.0, 1),
+                    teeth, ink=None, bevel=1, amb=0.7)
+    return cv.done()
+
+
+def smasher(face):
+    """face: calm (hanging, or climbing back), alert (shuddering), angry (dropping)."""
+    return _cached(("smasher", face), lambda: _smasher(face))
+
+
+def chain():
+    """Two links of iron chain, a ring and one seen edge-on, 24 px tall."""
+    def build():
+        cv = Canvas(12, 26)
+        cv.part(lambda s_, c: (ellipse(s_, c, (6, 7), 4.6, 6.6), ellipse(s_, (0, 0, 0, 0), (6, 7), 2.2, 4.2)),
+                (118, 122, 132), ink=(36, 36, 42), ow=0.7, spec=0.7)
+        cv.part(lambda s_, c: rrect(s_, c, 4.6, 12.5, 2.8, 13, 1.4), (100, 104, 114), ink=(36, 36, 42),
+                ow=0.7, spec=0.6)
+        return cv.done()
+    return _cached("chain", build)
+
+
 def prewarm():
     """Build every creature frame once (a fraction of a second)."""
     for i in range(4):
@@ -682,3 +757,6 @@ def prewarm():
     bones()
     for st in ("hang", "up", "down"):
         bat(st)
+    for face in ("calm", "alert", "angry"):
+        smasher(face)
+    chain()

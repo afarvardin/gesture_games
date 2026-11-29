@@ -90,8 +90,10 @@ def autoplay(g, strength, run_flag, lookahead=14, max_seconds=140, t0=1000.0):
             probe = h.x + h.W + lookahead
             hole = not footing_below(g.level, probe, h.y)
             wall = g.level.solid_at(h.x + h.W + 2, h.y - h.height * 0.5)
+            # Not smashers: a stone is waited out, never jumped at (see below).
             ahead = [e for e in g.enemies
                      if e.alive and e.dying <= 0 and not e.harmless
+                     and e.kind != "smasher"
                      and 0 < e.x - h.x < 220 and abs(e.y - h.y) < 70]
             if ahead:
                 h.facing = 1
@@ -186,6 +188,18 @@ def autoplay(g, strength, run_flag, lookahead=14, max_seconds=140, t0=1000.0):
                         break
                 if hazard:
                     break
+            # A smasher drops when you come near, so bait it from outside its drop,
+            # wait out the slam, and go under while it climbs back -- once it is
+            # high enough to clear your head. Under it already, keep going.
+            for e in g.enemies:
+                if e.kind != "smasher" or not e.alive:
+                    continue
+                er = e.rect()
+                if 0 < er.left - (h.x + h.W) < 4 * P.TILE:
+                    clear = er.bottom < h.y - h.height - 10
+                    if e.sm_state in ("shake", "fall", "land") or (
+                            e.sm_state == "rise" and not clear):
+                        hazard = True
             if hazard and not water:
                 before_wait = g.lives
                 g.update(0.0, False, False, DT, now)
@@ -1012,6 +1026,84 @@ for w, l in ALL:
         import traceback; traceback.print_exc()
         ok = False
     check(f"{w}-{l} renders", ok)
+
+print("\n[23] smashers (Aiden's idea): they drop when you come near, and climb back")
+with_smashers = [f"{w}-{l}" for w, l in ALL
+                 if any(k == "smasher" for _, _, k in LV.load(w, l)["enemies"])]
+check("some levels have smashers", len(with_smashers) >= 3, str(with_smashers))
+g = new_game(1, 1)
+sm = next(e for e in g.enemies if e.kind == "smasher")
+g.enemies = [sm]                         # just the stone: nothing else wanders in
+h = g.hero
+t = [7000.0]
+
+
+def run_for(seconds, analog=0.0):
+    for _ in range(int(seconds * P.FPS)):
+        g.update(analog, False, False, DT, t[0])
+        t[0] += DT
+
+
+h.x = sm.x - 7 * P.TILE
+run_for(0.5)
+check("a smasher hangs still while you are far away",
+      sm.sm_state == "wait" and sm.y == sm.home_y, sm.sm_state)
+h.x = sm.x - 2 * P.TILE
+run_for(0.05)
+check("coming near makes it shudder first (the tell)", sm.sm_state == "shake", sm.sm_state)
+check("the tell is long enough to react to", P.SMASHER_SHAKE >= 0.4)
+h.x = sm.x - 6 * P.TILE                  # step back out of its way
+run_for(P.SMASHER_SHAKE + 0.6)
+check("then it drops onto the floor", sm.sm_state in ("land", "rise")
+      and sm.floor_y == LV.FLOOR * P.TILE, f"{sm.sm_state} {sm.floor_y}")
+check("its landing jolts the screen", g.shake_until > 7000.0)
+check("standing clear of it costs nothing", g.lives == P.START_LIVES and g.state == "play")
+run_for(P.SMASHER_REST + 4.0)
+check("and it climbs back to where it hung", sm.y == sm.home_y and sm.sm_state == "wait")
+# it flattens a walker it comes down on
+acorn = P.Enemy(sm.x + 20, LV.FLOOR * P.TILE, "goomba", t[0])
+acorn.vx = 0.0
+g.enemies.append(acorn)
+run_for(P.SMASHER_COOLDOWN + 0.1)
+h.x = sm.x - 2 * P.TILE
+run_for(P.SMASHER_SHAKE + 0.6)
+check("it flattens an acorn it lands on", acorn.dying > 0 or not acorn.alive)
+# creatures turn back at its edge rather than walk under it
+g3 = new_game(1, 1)
+sm3 = next(e for e in g3.enemies if e.kind == "smasher")
+walker = P.Enemy(sm3.x + sm3.W + 3 * P.TILE, LV.FLOOR * P.TILE, "goomba", t[0])
+g3.enemies = [sm3, walker]
+g3.hero.x = sm3.x - 8 * P.TILE
+for _ in range(int(4.0 * P.FPS)):
+    g3.update(0.0, False, False, DT, t[0])
+    t[0] += DT
+check("creatures turn back well short of a smasher",
+      walker.alive and walker.x >= sm3.x + sm3.W + P.SMASHER_WARY - 8,
+      f"walker at {walker.x:.0f}, smasher {sm3.x:.0f}")
+# and it hurts to be under it
+g2 = new_game(1, 1)
+sm2 = next(e for e in g2.enemies if e.kind == "smasher")
+g2.enemies = [sm2]
+g2.hero.x = sm2.x + 20
+lives = g2.lives
+for _ in range(int((P.SMASHER_SHAKE + 0.8) * P.FPS)):
+    g2.update(0.0, False, False, DT, t[0])
+    t[0] += DT
+check("staying underneath when it lands costs a life", g2.lives < lives or g2.state == "dead",
+      f"lives {lives}->{g2.lives} state {g2.state}")
+# the builder refuses a smasher you could drop under from a shelf, or past a pit
+b = LV.Builder(60, LV.THEME_OVERWORLD, "test")
+b.floor()
+b.platform(LV.FLOOR - 4, 20, 4)
+b.smasher(26)
+check("the builder refuses a smasher just past a shelf",
+      any("approach" in p for p in b.problems), str(b.problems))
+b = LV.Builder(60, LV.THEME_OVERWORLD, "test")
+b.floor()
+b.gap(20, 21)
+b.smasher(29)
+check("and one inside a pit's landing corridor",
+      any("past the pit" in p for p in b.problems), str(b.problems))
 
 print("\n" + ("ALL PASS" if not FAIL else f"{len(FAIL)} FAILED: " + ", ".join(FAIL)))
 sys.exit(1 if FAIL else 0)
