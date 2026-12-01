@@ -126,12 +126,12 @@ leaves in front. All eight worlds are done: every level, bonus room and boss are
   tiles while it loads (well under a second), so play never stutters; drawing a frame
   costs 1 to 4 ms.
 - **The hero is Aiden himself**, drawn as a cartoon from a photo: curly brown hair, a big
-  grin, his blue, cream and grey striped jumper, dinosaur pyjamas and blue trainers,
-  a red baseball cap with a stitched **A**, and a red superhero cape that flaps as he
-  runs, streams out when he jumps and rests on the ground when he ducks. He has walk,
-  jump, fall, duck and swim poses. Other outfits (a football kit, an explorer with a
-  backpack) are in `HERO_LOOKS` in `hd_art.py`; `HERO_LOOK` picks one. Reference photos
-  go in `art/heros/`, which git ignores, so they never reach GitHub.
+  grin, and his red football kit with a white star, red socks and black boots, under a
+  red baseball cap with a stitched **A**. He has walk, jump, fall, duck and swim poses.
+  Other outfits (his striped jumper and dinosaur pyjamas, the same with a superhero
+  cape, an explorer with a backpack) are in `HERO_LOOKS` in `hd_art.py`; `HERO_LOOK`
+  picks one. Reference photos go in `art/heros/`, which git ignores, so they never
+  reach GitHub.
 - **Every enemy has a look of its own** that fits the painted worlds. Each keeps its job
   and its hitbox, so nothing about play changed, and the code still calls them by the
   old names:

@@ -327,7 +327,7 @@ HERO_LOOKS: dict[str, dict] = {
         legs=((0.0, 0.4, (200, 174, 124), 1.22), (0.74, 0.95, (232, 232, 226), 1.0)),
         shoe=(120, 74, 42), sole=(66, 48, 36), pack=(238, 132, 42)),
 }
-HERO_LOOK = "caped"                  # the one Aiden's family chose
+HERO_LOOK = "football"               # the one Aiden's family chose
 
 # Design sizes, chosen so the drawn figure sits inside the hitbox in platformer.py
 # (30x38 small, 30x72 big): the hair or cap may poke a few px above it, as before.
