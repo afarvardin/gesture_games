@@ -4043,10 +4043,21 @@ class _Spark:
             pygame.draw.line(screen, col, (self.x, y - r * 3), (self.x, y + r * 3))
 
 
+def _hero_arg(text):
+    try:
+        return HD.hero_look(text)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(str(err)) from None
+
+
 def parse_args(argv):
     p = argparse.ArgumentParser(description="Gesture-controlled platformer.")
     p.add_argument("--world", type=int, default=1, help="world number (1-4)")
     p.add_argument("--level", type=int, default=1, help="level number (1-4)")
+    p.add_argument("--hero", type=_hero_arg, default=None, metavar="N",
+                   help="Aiden's outfit, by number or name: " + ", ".join(
+                       f"{i} {name}" + (" (default)" if name == HD.HERO_LOOK else "")
+                       for i, name in enumerate(HD.HERO_LOOKS, 1)))
     p.add_argument("--no-camera", action="store_true",
                    help="keyboard only; useful for testing the game itself")
     p.add_argument("--camera", type=int, default=0, metavar="N",
@@ -4077,6 +4088,8 @@ if __name__ == "__main__":
         tracker_mod.STEER_ZONE = tuple(opts.steer_zone)
     if opts.cpu_tracking:
         tracker_mod.USE_GPU = False
+    if opts.hero:                        # before Game() builds the hero's frames
+        HD.HERO_LOOK = opts.hero
     game = Game(world=opts.world, level=opts.level,
                 use_camera=not opts.no_camera, camera_id=opts.camera,
                 log_path=path, fullscreen=opts.fullscreen,

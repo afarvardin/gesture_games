@@ -125,13 +125,19 @@ leaves in front. All eight worlds are done: every level, bonus room and boss are
   characters are built when the game starts (about half a second) and each level's
   tiles while it loads (well under a second), so play never stutters; drawing a frame
   costs 1 to 4 ms.
-- **The hero is Aiden himself**, drawn as a cartoon from a photo: curly brown hair, a big
-  grin, and his red football kit with a white star, red socks and black boots, under a
-  red baseball cap with a stitched **A**. He has walk, jump, fall, duck and swim poses.
-  Other outfits (his striped jumper and dinosaur pyjamas, the same with a superhero
-  cape, an explorer with a backpack) are in `HERO_LOOKS` in `hd_art.py`; `HERO_LOOK`
-  picks one. Reference photos go in `art/heros/`, which git ignores, so they never
-  reach GitHub.
+- **The hero is Aiden himself**, drawn as a cartoon from a photo: curly brown hair, big
+  brown eyes and a big grin. He has walk, jump, fall, duck and swim poses, and five
+  outfits; `--hero N` picks one when you start the game:
+  1. `pyjamas`: his blue, cream and grey striped jumper, dinosaur pyjamas and blue
+     trainers, with a red baseball cap with a stitched **A**
+  2. `caped`: the same, plus a red superhero cape that flaps as he runs, streams out
+     when he jumps and rests on the ground when he ducks
+  3. `football`: a red football kit with a white star, and the A cap (the default)
+  4. `explorer`: a teal hooded jacket, khaki shorts, an orange backpack and the A cap
+  5. `photo`: just as in the photo, with no cap
+
+  The outfits are `HERO_LOOKS` in `hd_art.py`, and `HERO_LOOK` is the default. Reference
+  photos go in `art/heros/`, which git ignores, so they never reach GitHub.
 - **Every enemy has a look of its own** that fits the painted worlds. Each keeps its job
   and its hitbox, so nothing about play changed, and the code still calls them by the
   old names:
@@ -172,6 +178,7 @@ leaves in front. All eight worlds are done: every level, bonus room and boss are
 ```bash
 ./run.sh mario2                         # from the repo root (also: platformer2, plat2)
 ./run.sh mario2 --world 3 --level 3     # jump straight to the moving lifts
+./run.sh mario2 --hero 2                # Aiden in his superhero cape (1-5, see above)
 ./run.sh mario2 --no-camera             # keyboard only, no webcam needed
 ./run.sh mario2 --fullscreen            # start full screen (or press F in game)
 ```
@@ -182,6 +189,7 @@ Anything after the game name is passed straight through to `platformer.py`:
 | --- | --- |
 | `--world N` | Starting world, 1–4 (default 1) |
 | `--level N` | Starting level, 1–4 (default 1) |
+| `--hero N` | Aiden's outfit: 1 pyjamas, 2 superhero cape, 3 football kit (default), 4 explorer, 5 as in his photo. The name works too (`--hero caped`) |
 | `--no-camera` | Skip hand tracking entirely and play on the keyboard |
 | `--camera N` | Camera device index, if the default is not the right one |
 | `--steer-zone LO HI` | The steering band, as fractions of frame width (default `0.02 0.60`). Lower `HI` for a shorter reach to full speed |

@@ -1105,5 +1105,39 @@ b.smasher(29)
 check("and one inside a pit's landing corridor",
       any("past the pit" in p for p in b.problems), str(b.problems))
 
+print("\n[24] heroes: --hero picks any of Aiden's five outfits")
+import io, contextlib
+HD = P.HD
+check("the football kit is the default", HD.HERO_LOOK == "football", HD.HERO_LOOK)
+picked = [P.parse_args(["--hero", str(n)]).hero for n in range(1, 6)]
+check("--hero 1-5 are the outfits in the order of the sheet",
+      picked == ["pyjamas", "caped", "football", "explorer", "photo"], str(picked))
+check("--hero takes a name too", P.parse_args(["--hero", "Explorer"]).hero == "explorer")
+check("no --hero keeps the default", P.parse_args([]).hero is None)
+for bad in ("0", "6", "wizard"):
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(said):
+            P.parse_args(["--hero", bad])
+        refused = False
+    except SystemExit:
+        refused = "pick 1-5" in said.getvalue()
+    check(f"--hero {bad} is refused with the choices", refused, said.getvalue().strip()[-80:])
+POSES = (("idle", 1), ("walk", HD.WALK_FRAMES), ("jump", 1), ("fall", 1), ("duck", 1), ("swim", 2))
+for look in HD.HERO_LOOKS:
+    try:
+        frames = [HD.hero(big, name, i, look=look)
+                  for big in (False, True) for name, n in POSES for i in range(n)]
+        HD.HERO_LOOK = look
+        gg = new_game(1, 1)
+        gg.hero.big = True
+        gg.draw(None, 4000.0)
+        ok = all(f.get_width() > 0 and f.get_height() > 0 for f in frames)
+    except Exception:
+        import traceback; traceback.print_exc()
+        ok = False
+    check(f"{look}: every pose draws, and so does a level with him in it", ok)
+HD.HERO_LOOK = "football"
+
 print("\n" + ("ALL PASS" if not FAIL else f"{len(FAIL)} FAILED: " + ", ".join(FAIL)))
 sys.exit(1 if FAIL else 0)

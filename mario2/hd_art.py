@@ -312,22 +312,34 @@ _PHOTO: dict = dict(
     sleeve=((0.0, 0.42, _J_CREAM, 1.0), (0.4, 0.68, _J_GREY, 0.97), (0.66, 0.76, _J_RIB, 1.02)),
     legs=((0.0, 1.0, (236, 240, 247), 1.0),), dinos=True,
     shoe=(64, 120, 214), sole=(248, 248, 248))
+# Numbered 1-5 in this order, as on the outfit sheet: --hero picks one by number or name.
 HERO_LOOKS: dict[str, dict] = {
-    "photo": _PHOTO,                                      # what he wore in the photo
-    "pyjamas": dict(_PHOTO, cap=True),                    # the same, with his A cap
-    "caped": dict(_PHOTO, cap=True, cape=(204, 32, 44)),  # playing superhero in them
-    "football": dict(
+    "pyjamas": dict(_PHOTO, cap=True),                    # 1 what he wore in the photo, with his A cap
+    "caped": dict(_PHOTO, cap=True, cape=(204, 32, 44)),  # 2 playing superhero in them
+    "football": dict(                                     # 3 his football kit
         cap=True, torso=_KIT, bands=((0.9, 1.0, _SNOW),), collar=_SNOW, star=True,
         sleeve=((0.0, 0.44, _KIT, 1.12), (0.4, 0.5, _SNOW, 1.14)),
         legs=((0.0, 0.34, _SNOW, 1.22), (0.62, 0.95, _KIT, 1.0)),
         shoe=(36, 36, 44), sole=_SNOW),
-    "explorer": dict(
+    "explorer": dict(                                     # 4 off exploring, with a backpack
         cap=True, torso=_TEAL, bands=((0.9, 1.0, _TEAL_DK),), collar=_TEAL_DK, hood=True,
         pocket=True, sleeve=((0.0, 0.7, _TEAL, 1.0), (0.68, 0.78, _TEAL_DK, 1.04)),
         legs=((0.0, 0.4, (200, 174, 124), 1.22), (0.74, 0.95, (232, 232, 226), 1.0)),
         shoe=(120, 74, 42), sole=(66, 48, 36), pack=(238, 132, 42)),
+    "photo": _PHOTO,                                      # 5 just as in the photo, no cap
 }
-HERO_LOOK = "football"               # the one Aiden's family chose
+HERO_LOOK = "football"               # the one Aiden's family chose; --hero picks another
+
+
+def hero_look(choice):
+    """The outfit for --hero: its number on the outfit sheet (1-5) or its name."""
+    names = list(HERO_LOOKS)
+    key = str(choice).strip().lower()
+    if key.isdigit() and 1 <= int(key) <= len(names):
+        return names[int(key) - 1]
+    if key in HERO_LOOKS:
+        return key
+    raise ValueError(f"no hero {choice!r}: pick 1-{len(names)} or one of " + ", ".join(names))
 
 # Design sizes, chosen so the drawn figure sits inside the hitbox in platformer.py
 # (30x38 small, 30x72 big): the hair or cap may poke a few px above it, as before.
