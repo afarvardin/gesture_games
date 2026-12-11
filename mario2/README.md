@@ -79,8 +79,12 @@ and twice in 8-3: carved stones with glowing eyes. Come within two and a half ti
 and one shudders and glares (the tell), then drops like a stone, jolting the screen
 and flattening anything under it; it sits a moment, then hauls itself back up slowly,
 and that climb is when you run underneath. Running, you can also just beat it
-through. Creatures keep a couple of tiles clear of one, so you never face both at
-once. The level builder refuses a smasher with anything to jump or walk off just
+through. The stone is solid rock: jump on top and stand there or ride it up and down,
+walk into it and it is a wall, jump into it from below and you bump your head. The
+only way it hurts is coming down on your head, and that costs a life even with a
+mushroom (caught under its very edge, you are nudged out instead). Carrying you up,
+it waits rather than squash you into a roof. Creatures keep a couple of tiles clear
+of one, so you never face both at once. The level builder refuses a smasher with anything to jump or walk off just
 before it, or inside a pit's landing corridor, since either would drop you under it in
 mid-air where you cannot stop.
 

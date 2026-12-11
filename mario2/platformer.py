@@ -190,6 +190,9 @@ GROW_PAUSE = 0.35                 # s of freeze while growing/shrinking
 # come within reach, so the timing is the whole game: from the tell to the floor
 # takes about 0.86 s. Walking in at the edge of its reach you have ~0.45 s to
 # stop; running, you are through before it lands. Its climb back is the window.
+# It is solid rock: stand on its top and ride it, walk into a wall, bump your head
+# on it from below. Only coming down on your head hurts, and that costs a life,
+# mushroom or not.
 SMASHER_W, SMASHER_H = 72, 72     # px: two tiles wide, nearly two tall
 SMASHER_REACH = 2.5 * TILE        # px either side of it where you set it off
 SMASHER_SHAKE = 0.5               # s it shudders before it drops: the tell
@@ -201,6 +204,8 @@ SMASHER_COOLDOWN = 0.8            # s at the top before it will drop again
 SMASHER_JOLT = 0.3                # s the screen shakes when it lands
 SMASHER_WARY = 2 * TILE           # px creatures keep from it: room to step out
                                   # from under it before you meet one
+SMASHER_GRAZE = 10                # px: caught under its very edge by less than
+                                  # this, you are nudged out, not squashed
 WALKERS = ("goomba", "koopa", "buzzy", "spiny", "skeleton")
 C_DUST = (198, 184, 158)
 HURT_INVULN = 1.6                 # s of invulnerability after being shrunk
@@ -2117,6 +2122,37 @@ class Game:
                     and o.rect().colliderect(er)):
                 o.dying = 0.25
 
+    def stones(self):
+        """Smashers: solid rock to the hero -- its top, its sides, underneath."""
+        return [e for e in self.enemies if e.kind == "smasher" and e.alive]
+
+    def stone_moved(self, e, prev_y, now):
+        """A smasher moved. Whoever stands on it rides along, and whoever it
+        comes down on is squashed: the one way it hurts. Caught under its very
+        edge, you are nudged out instead. It never pushes a rider into a roof;
+        it waits there until he steps off."""
+        h = self.hero
+        if self.state != "play":
+            return
+        overlap = min(h.x + h.W, e.x + e.W) - max(h.x, e.x)
+        if overlap <= 0:
+            return
+        dy = e.y - prev_y
+        if overlap > 4 and abs(h.y - (prev_y - e.H)) <= 2 and h.vy >= 0:   # on top
+            head = h.y + dy - h.height
+            if dy < 0 and (self.level.solid_at(h.x + 4, head)
+                           or self.level.solid_at(h.x + h.W - 4, head)):
+                e.y = prev_y
+                return
+            h.y = e.y - e.H
+            return
+        head = h.y - h.height
+        if dy > 0 and prev_y - 1 <= head < e.y:            # it came down on his head
+            if overlap >= SMASHER_GRAZE:
+                self.kill(now, "squashed", force=True)
+            else:
+                h.x = e.x - h.W if h.x + h.W * 0.5 < e.x + e.W * 0.5 else e.x + e.W
+
     def warm_art(self):
         """Build the current level's lit tiles now, during the load, not mid-run."""
         th = THEMES[self.level.theme]
@@ -2488,10 +2524,14 @@ class Game:
             if e.kind in ("lakitu", "skeleton", "bat", "piranha", "octopus", "smasher"):
                 e.target_x = self.hero.x
                 e.target_y = self.hero.y          # feet
+            prev_y = e.y
             e.update(self.level, dt, now)
-            if e.kind == "smasher" and e.landed_now:
-                e.landed_now = False
-                self.smasher_landed(e, now)
+            if e.kind == "smasher":
+                if e.y != prev_y:
+                    self.stone_moved(e, prev_y, now)
+                if e.landed_now:
+                    e.landed_now = False
+                    self.smasher_landed(e, now)
             if smashers and e.kind in WALKERS and e.dying <= 0 and e.vx:
                 # Creatures keep clear of a smasher: they turn back a couple of
                 # tiles short of it. Otherwise one waits at the edge while you are
@@ -2674,14 +2714,15 @@ class Game:
                     self.fx.pulse(now, "SCORE")
             if e.dying > 0:
                 continue
+            if e.kind == "smasher":
+                continue          # solid rock (move_x, move_y): only its fall hurts
             if not hr.colliderect(er):
                 continue
             if gold:
                 # Untouchable: anything you can beat, you beat by walking into it.
                 # Hazards (firebars, podoboos, cannons) and the boss just do not
                 # hurt you -- gold is not a way to skip the last fight.
-                if not e.armoured and e.kind not in ("firebar", "podoboo", "cannon",
-                                                     "smasher"):
+                if not e.armoured and e.kind not in ("firebar", "podoboo", "cannon"):
                     e.dying = 0.25
                     self.score += 200
                     self.fx.burst(er.centerx, er.centery, now, MUSH_FX["gold"] + (C_SPARK,),
@@ -2793,6 +2834,16 @@ class Game:
                     or self.level.solid_at(r.left, r.bottom - 4)):
                 if not self.ledge_assist(h, r.left):
                     h.x = (r.left // TILE + 1) * TILE + 1
+        for e in self.stones():                 # a smasher's sides are walls
+            top = e.y - e.H
+            if not (h.y > top + 0.5 and h.y - h.height < e.y - 0.5
+                    and h.x < e.x + e.W and h.x + h.W > e.x):
+                continue
+            if h.vy > 0 and h.y - top <= LEDGE_SNAP:      # clipped its lip: step up
+                h.y, h.vy = float(top), 0.0
+                h.grounded, h.jumps_used = True, 0
+                continue
+            h.x = e.x - h.W if h.x + h.W * 0.5 < e.x + e.W * 0.5 else e.x + e.W
 
     def ledge_assist(self, h, edge_x):
         """Turn 'clipped the lip of the ledge' into 'just made it'.
@@ -2848,6 +2899,16 @@ class Game:
                 h.y = (r.top // TILE + 1) * TILE + h.height
                 h.vy = 0.0
             h.grounded = False
+        for e in self.stones():                 # a smasher's top is floor, its
+            if not (h.x + 4 < e.x + e.W and h.x + h.W - 4 > e.x):   # underside roof
+                continue
+            top, head = e.y - e.H, h.y - h.height
+            if h.vy >= 0 and h.y - h.vy <= top + 0.5 and h.y >= top:
+                h.y, h.vy = float(top), 0.0
+                if not h.grounded:
+                    h.grounded, h.jumps_used = True, 0
+            elif h.vy < 0 and head - h.vy >= e.y - 0.5 and head < e.y:
+                h.y, h.vy = e.y + h.height, 0.0
 
     def bump_head(self, h, r, now):
         """Hitting a block from below: coins, mushrooms, broken bricks."""
@@ -2885,8 +2946,8 @@ class Game:
         self.state = "dead"
         self.state_until = now + RESPAWN_PAUSE
         h.vy = -8.0
-        self._toast({"hit": "ouch", "lava": "too hot!",
-                     "fell": "watch the gap"}.get(why, "ouch"), now)
+        self._toast({"hit": "ouch", "lava": "too hot!", "fell": "watch the gap",
+                     "squashed": "squashed! go under as it climbs"}.get(why, "ouch"), now)
 
     # ---------- drawing ----------
     def draw(self, snap, now):

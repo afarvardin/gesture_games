@@ -1091,6 +1091,99 @@ for _ in range(int((P.SMASHER_SHAKE + 0.8) * P.FPS)):
     t[0] += DT
 check("staying underneath when it lands costs a life", g2.lives < lives or g2.state == "dead",
       f"lives {lives}->{g2.lives} state {g2.state}")
+
+
+# It is solid rock: stand on it, ride it, walk into it, bump it from below. Only
+# coming down on your head hurts (Aiden's rule).
+def stone_game():
+    gg = new_game(1, 1)
+    s = next(e for e in gg.enemies if e.kind == "smasher")
+    gg.enemies = [s]
+    gg.update(0.0, False, False, DT, t[0])        # it finds its floor
+    return gg, s, gg.hero
+
+
+def frames(gg, n, analog=0.0):
+    for _ in range(n):
+        gg.update(analog, False, False, DT, t[0])
+        t[0] += DT
+
+
+def landed(gg, s):
+    s.y, s.vy, s.sm_state, s.sm_t0 = s.floor_y, 0.0, "land", t[0]
+
+
+def safe(gg, lives0):
+    return gg.state == "play" and gg.lives == lives0
+
+
+g4, sm4, h4 = stone_game()
+h4.big = True
+h4.x = sm4.x + 20
+lives = g4.lives
+frames(g4, int((P.SMASHER_SHAKE + 0.8) * P.FPS))
+check("a mushroom does not save you from it", g4.lives == lives - 1,
+      f"lives {lives}->{g4.lives}")
+g5, sm5, h5 = stone_game()
+landed(g5, sm5)
+h5.x, h5.y, h5.vy, h5.grounded = sm5.x + 20, sm5.y - sm5.H - 60, 0.0, False
+lives = g5.lives
+frames(g5, 30)
+check("jumping onto its top is safe: he stands on it",
+      safe(g5, lives) and h5.grounded and h5.y == sm5.y - sm5.H,
+      f"state {g5.state} feet {h5.y:.1f} top {sm5.y - sm5.H:.1f}")
+frames(g5, int((P.SMASHER_REST + 4.0) * P.FPS))
+check("he rides it up as it climbs back",
+      safe(g5, lives) and sm5.y == sm5.home_y and h5.y == sm5.y - sm5.H,
+      f"stone {sm5.y:.1f}/{sm5.home_y:.1f} feet {h5.y:.1f}")
+check("and jumps off it like off the ground", h5.request_jump(0.5, t[0]) == "JUMP")
+g5, sm5, h5 = stone_game()
+h5.x = sm5.x - 2 * P.TILE                 # set it off from beside it...
+frames(g5, 3)
+h5.x, h5.y, h5.vy = sm5.x + 20, sm5.y - sm5.H, 0.0   # ...then hop on before it drops
+lives = g5.lives
+frames(g5, int((P.SMASHER_SHAKE + 0.8) * P.FPS))
+check("riding it down is safe too",
+      safe(g5, lives) and sm5.y == sm5.floor_y and h5.y == sm5.y - sm5.H,
+      f"stone {sm5.y:.1f} feet {h5.y:.1f} state {g5.state}")
+g5, sm5, h5 = stone_game()
+landed(g5, sm5)
+h5.x, h5.y = sm5.x - h5.W - 20, LV.FLOOR * P.TILE
+lives = g5.lives
+frames(g5, int(0.4 * P.FPS), analog=1.0)
+check("walking into its side is a wall, not a hit",
+      safe(g5, lives) and h5.x + h5.W <= sm5.x + 1, f"hero right {h5.x + h5.W:.1f} stone {sm5.x}")
+g5, sm5, h5 = stone_game()
+sm5.y, sm5.sm_state = sm5.home_y + 120, "rise"
+h5.x, h5.y, h5.vy, h5.grounded = sm5.x + 20, sm5.y + h5.height + 30, -12.0, False
+lives = g5.lives
+frames(g5, 8)
+check("jumping up into it only bumps his head",
+      safe(g5, lives) and h5.y - h5.height >= sm5.y - 1 and h5.vy >= 0,
+      f"head {h5.y - h5.height:.1f} stone bottom {sm5.y:.1f} vy {h5.vy:.1f}")
+g5, sm5, h5 = stone_game()
+h5.x = sm5.x - h5.W + 6                   # under its very edge
+lives = g5.lives
+frames(g5, int((P.SMASHER_SHAKE + 0.8) * P.FPS))
+check("caught under its very edge, he is nudged out, not squashed",
+      safe(g5, lives) and sm5.y == sm5.floor_y and h5.x + h5.W <= sm5.x,
+      f"hero right {h5.x + h5.W:.1f} stone {sm5.x} state {g5.state}")
+g5, sm5, h5 = stone_game()                # a roof over it: a big rider would not fit
+for c in range(int(sm5.x // P.TILE), int((sm5.x + sm5.W) // P.TILE) + 1):
+    g5.level.rows[2][c] = LV.STONE
+landed(g5, sm5)
+h5.big = True
+h5.x, h5.y = sm5.x + 20, sm5.y - sm5.H
+lives = g5.lives
+frames(g5, int((P.SMASHER_REST + 4.0) * P.FPS))
+held = sm5.y
+check("it waits under a roof rather than squash a rider into it",
+      safe(g5, lives) and sm5.sm_state == "rise" and held > sm5.home_y
+      and h5.y - h5.height >= 3 * P.TILE - 1 and h5.y == sm5.y - sm5.H,
+      f"stone {held:.1f} home {sm5.home_y} head {h5.y - h5.height:.1f}")
+frames(g5, int(1.0 * P.FPS), analog=1.0)
+check("and climbs on once he steps off", safe(g5, lives) and sm5.y < held - 10,
+      f"stone {sm5.y:.1f} was held at {held:.1f}")
 # the builder refuses a smasher you could drop under from a shelf, or past a pit
 b = LV.Builder(60, LV.THEME_OVERWORLD, "test")
 b.floor()
